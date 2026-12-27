@@ -12,52 +12,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Envelope KEK rotation tooling and external KMS/HSM providers.
 - Published CI benchmark baselines with reproducible host hardware metadata.
 
-### Added
-- `ure checkpoint prune [--dry-run] [--yes]` applies the retention policy.
-- `ure serve --init`, now the default of the Docker image; `ure mcp serve --allow-approve`; `--pub-key` for rehearsals.
-- `URE_MASTER_KEY_FILE`, which was documented but not implemented.
-- `expected_status` for HTTP health checks; type names for the Go SDK so that other modules can use it.
-- S3: `--worm-hours` extends Object Lock on reused chunks.
-- `ure checkpoint create --resource`, `ure policy set --clear-immutable-globs`, `ure audit verify --expect-head`; HTTP `POST /v1/checkpoints/prune`, `POST /v1/doctor`, `resource_ids`, `expect_head`.
-- `URE_TRUSTED_PUBKEY`; `key_check` in `config.json`, so a wrong passphrase is refused at once.
-- Go SDK: `DeleteCheckpoint`, `PruneCheckpoints`, `GC`, `Doctor`, `History`, `GetPolicy`, `SetPolicy`, `ListAudit`, and typed `*uresdk.Error`.
-- Audit events `recovery.start` and `recovery.refused`; `tx.compensate` records the target.
-- CI: PostgreSQL server, live `ure serve` tests for the SDKs, container smoke test.
-
-### Changed
-- The repository and Go module path are now `github.com/ataliweb/ure`; Go SDK users must update their imports.
-- The HTTP API rejects unknown JSON fields with `400`. `PUT /v1/policy` keeps the fields you leave out.
-- MCP agents can no longer approve their own recovery unless the operator allows it.
-- PostgreSQL snapshots use format `ure-pg-logical-v2`; `v1` snapshots are refused because they could lose data.
-- `ure init` on an existing workspace is refused if hash, cipher or compression differ. `ure keygen` never overwrites keys.
-- **Recovery writes to the registered path**, not the path in the manifest. A resource that is no longer registered is refused.
-- `immutable_globs` now also applies to recovery: changing a matching file needs `--approve`.
-- The idempotency key of a finished transaction is refused; use a new key for each attempt.
-- `ure init` chooses `aes-256-gcm` when a key is set in the environment.
-- `ure checkpoint prune` refuses to run when data looks mass-encrypted, like `ure gc`.
-- PostgreSQL snapshots never use `pg_dump` or `psql`. They hold rows and sequences, not the schema.
-- `ure doctor` exits `1` when the workspace is unhealthy.
-- `ure agent guard` removes all `URE_*` variables and ends leftover processes of the command.
-- Go SDK: `Rehearse` takes a `RehearseRequest`; `AbortTransaction` returns an `AbortResult`.
-- `ure doctor --heal` exits `1` if something stays unresolved.
-- SDKs have no short default timeouts any more, and report a failed automatic rollback instead of hiding it.
-
-### Fixed
-- Recovery: a crash, cancellation or error in the middle of the swap could lose live files or delete the backups needed for the rollback; `doctor` could report success without having restored anything.
-- Rollback now restores deleted directories, symlinks, modification times, SQLite side files and PostgreSQL.
-- Workspace lock: a stale or stolen lock file could let two writers in.
-- `agent guard` did not revert when the agent deleted the whole directory, and passed URE secrets on to the agent.
-- SDKs over HTTP: `exclude`, signing key, public key and health check options were sent under names the server ignored, so checkpoints were unsigned and signatures unchecked.
-- Symlinks and Windows junctions between the resource root and a file could redirect capture, recovery and rollback out of the root.
-- A manipulated manifest or journal could make recovery or rollback write to paths outside the resources.
-- A registered directory containing `.ure` captured the token and signing key, and recovery could overwrite the workspace. If you did that with an earlier build, replace the token and the key.
-- SQLite: capture changed the journal mode of the live database and fell back to copying the raw file when it was locked.
-- A damaged chunk was kept as a duplicate, so later checkpoints of the same data could not be restored either.
-- Audit: the correlation ID was not covered by the hash chain. Passwords in quotes or containing `@` were not masked.
-- Moving `<storage>` broke the stored manifest paths. SQLite files lost their mode on recovery.
-- PHP SDK: HTTP errors with an error code crashed with a `TypeError`; large `stderr` output could hang the CLI transport.
-- npm package: entry points pointed to TypeScript sources that Node.js does not load from `node_modules`.
-
 ## [0.1.0] - 2026-12-27
 
 Initial public release of Universal Recovery Engine (URE), implementing the language-independent **URE v1 Wire, CLI, HTTP REST, MCP & Storage Protocol**.
@@ -108,6 +62,58 @@ Initial public release of Universal Recovery Engine (URE), implementing the lang
 #### Documentation & Open-Source Governance
 - Complete English technical documentation suite (`docs/01-overview/` through `docs/13-design/`), including 12 Architecture Decision Records (`ADR-001` through `ADR-012`).
 - Root governance files: `LICENSE` (Apache-2.0), `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1), `SECURITY.md`, `CONTRIBUTING.md`, `ROADMAP.md`, `CHANGELOG.md`, and `CITATION.cff`.
+
+#### Completed before the release
+- `ure checkpoint prune [--dry-run] [--yes]` applies the retention policy.
+- `ure serve --init`, now the default of the Docker image; `ure mcp serve --allow-approve`; `--pub-key` for rehearsals.
+- `URE_MASTER_KEY_FILE`, which was documented but not implemented.
+- `expected_status` for HTTP health checks; type names for the Go SDK so that other modules can use it.
+- S3: `--worm-hours` extends Object Lock on reused chunks.
+- `ure checkpoint create --resource`, `ure policy set --clear-immutable-globs`, `ure audit verify --expect-head`; HTTP `POST /v1/checkpoints/prune`, `POST /v1/doctor`, `resource_ids`, `expect_head`.
+- `URE_TRUSTED_PUBKEY`; `key_check` in `config.json`, so a wrong passphrase is refused at once.
+- Go SDK: `DeleteCheckpoint`, `PruneCheckpoints`, `GC`, `Doctor`, `History`, `GetPolicy`, `SetPolicy`, `ListAudit`, and typed `*uresdk.Error`.
+- Audit events `recovery.start` and `recovery.refused`; `tx.compensate` records the target.
+- CI: PostgreSQL server, live `ure serve` tests for the SDKs, container smoke test.
+
+### Changed
+
+Compared with builds made from source before the release:
+
+- The repository and Go module path are now `github.com/ataliweb/ure`; Go SDK users must update their imports.
+- The HTTP API rejects unknown JSON fields with `400`. `PUT /v1/policy` keeps the fields you leave out.
+- MCP agents can no longer approve their own recovery unless the operator allows it.
+- PostgreSQL snapshots use format `ure-pg-logical-v2`; `v1` snapshots are refused because they could lose data.
+- `ure init` on an existing workspace is refused if hash, cipher or compression differ. `ure keygen` never overwrites keys.
+- **Recovery writes to the registered path**, not the path in the manifest. A resource that is no longer registered is refused.
+- `immutable_globs` now also applies to recovery: changing a matching file needs `--approve`.
+- The idempotency key of a finished transaction is refused; use a new key for each attempt.
+- `ure init` chooses `aes-256-gcm` when a key is set in the environment.
+- `ure checkpoint prune` refuses to run when data looks mass-encrypted, like `ure gc`.
+- PostgreSQL snapshots never use `pg_dump` or `psql`. They hold rows and sequences, not the schema.
+- `ure doctor` exits `1` when the workspace is unhealthy.
+- `ure agent guard` removes all `URE_*` variables and ends leftover processes of the command.
+- Go SDK: `Rehearse` takes a `RehearseRequest`; `AbortTransaction` returns an `AbortResult`.
+- `ure doctor --heal` exits `1` if something stays unresolved.
+- SDKs have no short default timeouts any more, and report a failed automatic rollback instead of hiding it.
+
+### Fixed
+
+Also compared with builds made from source before the release:
+
+- Recovery: a crash, cancellation or error in the middle of the swap could lose live files or delete the backups needed for the rollback; `doctor` could report success without having restored anything.
+- Rollback now restores deleted directories, symlinks, modification times, SQLite side files and PostgreSQL.
+- Workspace lock: a stale or stolen lock file could let two writers in.
+- `agent guard` did not revert when the agent deleted the whole directory, and passed URE secrets on to the agent.
+- SDKs over HTTP: `exclude`, signing key, public key and health check options were sent under names the server ignored, so checkpoints were unsigned and signatures unchecked.
+- Symlinks and Windows junctions between the resource root and a file could redirect capture, recovery and rollback out of the root.
+- A manipulated manifest or journal could make recovery or rollback write to paths outside the resources.
+- A registered directory containing `.ure` captured the token and signing key, and recovery could overwrite the workspace. If you did that with an earlier build, replace the token and the key.
+- SQLite: capture changed the journal mode of the live database and fell back to copying the raw file when it was locked.
+- A damaged chunk was kept as a duplicate, so later checkpoints of the same data could not be restored either.
+- Audit: the correlation ID was not covered by the hash chain. Passwords in quotes or containing `@` were not masked.
+- Moving `<storage>` broke the stored manifest paths. SQLite files lost their mode on recovery.
+- PHP SDK: HTTP errors with an error code crashed with a `TypeError`; large `stderr` output could hang the CLI transport.
+- npm package: entry points pointed to TypeScript sources that Node.js does not load from `node_modules`.
 
 ### Security
 - Enforced strict Bearer token authentication on all HTTP REST v1 routes except `GET /v1/healthz`.
