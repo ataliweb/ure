@@ -1,0 +1,49 @@
+# Testing & Verification Matrix
+
+URE maintains strict engineering honesty: **never claim a feature is `COMPLETE` unless automated tests verify both its happy path and failure/adversarial paths**.
+
+## Running Test Suites
+
+### Go Core Engine
+
+```bash
+# Unit & integration tests
+go test -v ./...
+
+# Race detector (Linux/macOS or environments with C compiler for -race)
+go test -race ./...
+
+# Reproducible benchmarks with allocation stats
+go test -bench=. -benchmem ./...
+```
+
+### Polyglot SDKs
+
+```bash
+# Python
+python3 -m unittest discover -s sdks/python/tests -v
+
+# TypeScript / Node.js
+cd sdks/typescript && npm test && cd ../..
+
+# PHP
+cd sdks/php && php -l src/*.php && composer test && cd ../..
+```
+
+## Mandatory Six-Category Verification Matrix
+
+| Category | Required Scenarios |
+| --- | --- |
+| **1. Unit Tests** | FastCDC boundary determinism & byte-shift resync, Merkle manifest canonical sorting & digest stability, Envelope AEAD round-trip (`aes-256-gcm` & `xchacha20-poly1305`), Ed25519 sign/verify, policy rules, Shannon entropy calculation, secret scrubber, hash-chained audit ledger |
+| **2. Crash & Chaos Recovery Tests** | Fault injection across WAIJ states (`STAGING_CHUNKS`, `ATOMIC_SWAPPING`), failed post-recovery health probe triggering auto-rollback (exit `6`), `ure doctor --heal` reconciling interrupted journals without corrupting safety baselines |
+| **3. Security Adversarial Tests** | `../../etc/passwd` path traversal manifest, symlink escape outside root, bit-flipped CAS chunk (exit `4`), swapped ciphertext AAD mismatch (exit `4`), forged Ed25519 signature (exit `4`), WORM-locked deletion attempt (exit `5`), unauthenticated HTTP request (`401`), entropy-spike tripwire (`ure agent guard` exit `5`) |
+| **4. Concurrency Tests** | Parallel writers triggering `workspace.lock` contention (exit `7`), concurrent WAL readers alongside writer, concurrent HTTP REST requests |
+| **5. Storage & DB Adapter Tests** | SQLite online backup + `PRAGMA integrity_check` verification/rehearsal, optional S3 SigV4 mock server PUT/GET/HEAD tests |
+| **6. Polyglot SDK & MCP E2E Tests** | Live Python SDK tests, live TypeScript/Node.js SDK tests, live MCP JSON-RPC 2.0 `stdio` handshake + tool call verification against compiled `ure` binary |
+
+## Writing Deterministic Tests
+
+- Use `t.TempDir()` for isolated storage and target fixtures (auto-cleaned, zero repo pollution).
+- Never rely on real wall-clock `time.Sleep` assumptions where deterministic polling or clock injection applies.
+- Assert exact exit codes (`0..7`), not just non-zero error strings.
+- For tests requiring `URE_PASSPHRASE` or `URE_API_TOKEN`, use `t.Setenv(...)` with synthetic test values—never real credentials.

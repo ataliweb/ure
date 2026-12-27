@@ -1,0 +1,41 @@
+name: Feature Request
+description: Propose a new adapter, SDK feature, recovery strategy, or protocol improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Storage / Database Adapter
+        - Recovery Orchestrator / WAIJ
+        - Cryptography / Policy / WORM
+        - AI Agent Guard / MCP
+        - CLI / HTTP REST API
+        - SDK (Python / TypeScript / PHP / Go)
+        - Documentation (EN / TR)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What operational or reliability problem does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Describe the API, CLI flags, security boundaries, and failure semantics.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any existing workarounds or rejected approaches?

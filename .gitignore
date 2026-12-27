@@ -1,0 +1,72 @@
+# Universal Recovery Engine (URE) runtime state & secrets
+.ure/
+*.ure/
+api.token
+*.key
+*.pem
+*.p12
+*.pfx
+*.env
+.env
+.env.*
+!.env.example
+
+# Databases & WAL journals
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Compiled binaries (keep source trees clean; release binaries are built locally or in CI)
+/bin/ure
+/bin/ure.exe
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+sdks/python/dist/
+sdks/python/build/
+
+# TypeScript / Node.js
+node_modules/
+sdks/typescript/dist/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+
+# PHP / Composer
+vendor/
+.phpunit.cache/
+.phpunit.result.cache
+
+# Logs, temporary & test scratch directories
+*.log
+*.tmp
+*.swp
+*.swo
+tmp/
+.tmp/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

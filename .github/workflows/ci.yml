@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-core:
+    name: Go Core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+          cache: true
+
+      - name: Format check
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: Build static binary
+        shell: bash
+        run: |
+          mkdir -p bin
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          CGO_ENABLED=0 go build -trimpath -o "bin/ure${ext}" ./cmd/ure
+
+      - name: Unit & integration tests
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            CGO_ENABLED=0 go test -count=1 ./...
+          else
+            CGO_ENABLED=1 go test -race -count=1 ./...
+          fi
+
+      - name: Upload compiled binary for SDK E2E jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ure-bin-${{ matrix.os }}
+          path: bin/ure*
+          retention-days: 1
+
+  python-sdk:
+    name: Python SDK (${{ matrix.os }} / py${{ matrix.python-version }})
+    needs: go-core
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ure-bin-${{ matrix.os }}
+          path: bin
+
+      - name: Ensure executable bit on POSIX
+        if: runner.os != 'Windows'
+        run: chmod +x bin/ure
+
+      - name: Run Python SDK protocol & E2E tests
+        shell: bash
+        env:
+          PYTHONPATH: sdks/python
+        run: |
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          URE_BINARY="$PWD/bin/ure${ext}" python -m unittest discover -s sdks/python/tests -v
+
+  node-sdk:
+    name: TypeScript/Node SDK (${{ matrix.os }} / node${{ matrix.node-version }})
+    needs: go-core
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: ["20", "22", "24"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ure-bin-${{ matrix.os }}
+          path: bin
+
+      - name: Ensure executable bit on POSIX
+        if: runner.os != 'Windows'
+        run: chmod +x bin/ure
+
+      - name: Build TypeScript SDK for Node 20
+        if: matrix.node-version == '20'
+        working-directory: sdks/typescript
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Run Node.js SDK tests
+        shell: bash
+        run: |
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          URE_BINARY="$PWD/bin/ure${ext}" node --test sdks/typescript/tests/sdk.test.mjs
+
+  php-sdk:
+    name: PHP SDK (php${{ matrix.php-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ["8.1", "8.2", "8.3"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: json, curl
+          tools: composer, phpunit
+
+      - name: Lint PHP syntax
+        run: find sdks/php examples/php_transactional_deploy -name '*.php' -exec php -l {} +
+
+      - name: Validate composer.json
+        working-directory: sdks/php
+        run: composer validate --strict
+
+      - name: Run PHP SDK unit tests
+        working-directory: sdks/php
+        run: phpunit tests/RecoveryEngineTest.php
+
+  docker-build:
+    name: Docker Build Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build hardened container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ure:ci
+          build-args: |
+            VERSION=ci
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify non-root binary executes
+        run: docker run --rm --entrypoint /usr/local/bin/ure ure:ci version

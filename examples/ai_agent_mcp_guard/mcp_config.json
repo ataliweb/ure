@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "universal-recovery-engine": {
+      "command": "ure",
+      "args": [
+        "--storage",
+        "./.ure",
+        "mcp",
+        "serve"
+      ],
+      "env": {
+        "URE_STORAGE": "./.ure"
+      }
+    }
+  }
+}

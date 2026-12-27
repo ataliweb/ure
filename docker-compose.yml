@@ -1,0 +1,112 @@
+# Local development and integration stack for Universal Recovery Engine (URE)
+#
+# Default (daemon only, loopback-bound):
+#   URE_API_TOKEN=$(openssl rand -hex 32) docker compose up -d
+#
+# With S3-compatible MinIO Object-Lock backend:
+#   docker compose --profile storage up -d
+#
+# With PostgreSQL backend for distributed metadata testing:
+#   docker compose --profile postgres up -d
+#
+# With all optional profiles:
+#   docker compose --profile storage --profile postgres up -d
+
+services:
+  ure:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ure:local
+    container_name: ure-daemon
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    environment:
+      URE_STORAGE: /data/.ure
+      # Set URE_API_TOKEN in your environment or .env before exposing beyond localhost.
+      # When omitted, URE auto-generates a 256-bit token in /data/.ure/api.token.
+      URE_API_TOKEN: ${URE_API_TOKEN:-}
+    command: ["serve", "--addr", "0.0.0.0:8420", "--token-env", "URE_API_TOKEN"]
+    ports:
+      # Bound strictly to host loopback by default.
+      - "127.0.0.1:8420:8420"
+    volumes:
+      - ure-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8420/v1/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  minio:
+    profiles: ["storage"]
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    container_name: ure-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      # Local test defaults only — always override in shared environments.
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-ure-local-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-ure-local-change-me-123}
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - ure-minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  minio-init:
+    profiles: ["storage"]
+    image: minio/mc:RELEASE.2025-02-21T16-00-46Z
+    container_name: ure-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-ure-local-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-ure-local-change-me-123}
+      URE_S3_BUCKET: ${URE_S3_BUCKET:-ure-cas-worm}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 \"$${MINIO_ROOT_USER}\" \"$${MINIO_ROOT_PASSWORD}\" &&
+      mc mb --ignore-existing --with-lock local/$${URE_S3_BUCKET} &&
+      mc version enable local/$${URE_S3_BUCKET}
+      "
+    restart: "no"
+
+  postgres:
+    profiles: ["postgres"]
+    image: postgres:17-alpine
+    container_name: ure-postgres
+    restart: unless-stopped
+    environment:
+      # Local test defaults only — always override in shared environments.
+      POSTGRES_DB: ${POSTGRES_DB:-ure}
+      POSTGRES_USER: ${POSTGRES_USER:-ure}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ure-local-change-me-123}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ure-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  ure-data:
+  ure-minio-data:
+  ure-pgdata:
