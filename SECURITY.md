@@ -13,10 +13,7 @@ Universal Recovery Engine (URE) manages mission-critical state capture, cryptogr
 
 **Do not report security vulnerabilities via public GitHub issues, pull requests, or discussion threads.**
 
-Please report suspected vulnerabilities through one of the following private channels:
-
-1. **GitHub Private Vulnerability Reporting** (preferred): Use the repository's **Security -> Advisories -> Report a vulnerability** workflow.
-2. **Encrypted / Private Email**: `security@universal-recovery-engine.org` (include `[URE-SECURITY]` in the subject line).
+Please report suspected vulnerabilities through [GitHub Private Vulnerability Reporting](https://github.com/ataliweb/ure/security/advisories/new): **Security -> Advisories -> Report a vulnerability** in this repository.
 
 ### What to Include in a Report
 
