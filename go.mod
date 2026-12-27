@@ -1,4 +1,4 @@
-module github.com/universal-recovery-engine/ure
+module github.com/ataliweb/ure
 
 go 1.26.12
 

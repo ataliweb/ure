@@ -88,7 +88,7 @@ jobs:
           VERSION="${TAG#v}"
           COMMIT="$(git rev-parse --short HEAD)"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          MODULE="github.com/universal-recovery-engine/ure"
+          MODULE="github.com/ataliweb/ure"
           LDFLAGS="-s -w -X '${MODULE}/internal/version.Version=${VERSION}' -X '${MODULE}/internal/version.Commit=${COMMIT}' -X '${MODULE}/internal/version.BuildDate=${BUILD_DATE}'"
           OUT_DIR="dist/ure_${VERSION}_${{ matrix.goos }}_${{ matrix.goarch }}"
           mkdir -p "${OUT_DIR}"

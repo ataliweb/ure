@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"time"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/version"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/version"
 )
 
 const (

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 // LocalStore implements an atomic sharded content-addressed filesystem store.

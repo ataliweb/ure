@@ -12,7 +12,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 const GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000"

@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: PostgreSQL server, live `ure serve` tests for the SDKs, container smoke test.
 
 ### Changed
+- The repository and Go module path are now `github.com/ataliweb/ure`; Go SDK users must update their imports.
 - The HTTP API rejects unknown JSON fields with `400`. `PUT /v1/policy` keeps the fields you leave out.
 - MCP agents can no longer approve their own recovery unless the operator allows it.
 - PostgreSQL snapshots use format `ure-pg-logical-v2`; `v1` snapshots are refused because they could lose data.
@@ -113,5 +114,5 @@ Initial public release of Universal Recovery Engine (URE), implementing the lang
 - Disabled execution of restored files and prohibited embedded shell commands inside checkpoint manifests.
 - Added automated secret scrubbing across logs and audit exports.
 
-[Unreleased]: https://github.com/universal-recovery-engine/ure/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/universal-recovery-engine/ure/releases/tag/v0.1.0
+[Unreleased]: https://github.com/ataliweb/ure/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ataliweb/ure/releases/tag/v0.1.0

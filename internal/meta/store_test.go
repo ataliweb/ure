@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 // Both backends must behave the same. PostgreSQL needs a disposable database:

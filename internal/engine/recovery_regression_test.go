@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/health"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	"github.com/ataliweb/ure/internal/health"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/recovery"
 )
 
 func writeFile(t *testing.T, path, body string) {

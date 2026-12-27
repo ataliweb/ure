@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/universal-recovery-engine/ure/internal/config"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/version"
+	"github.com/ataliweb/ure/internal/config"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/version"
 )
 
 // workspace runs commands through run(), so the tests always cover the current sources and never a

@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/agent"
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/engine"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/agent"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/engine"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/recovery"
 )
 
 // noTests keeps a child from running the whole suite again, and so starting itself without end,

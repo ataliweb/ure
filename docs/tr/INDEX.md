@@ -48,7 +48,7 @@ flowchart LR
 
 ## Sözleşme ve Sürüm Bilgisi
 
-Bu dokümantasyon setindeki tüm CLI komutları, HTTP REST v1 uç noktaları, MCP araç adları, depolama yolları ve çıkış kodları (`0..7`) doğrudan **URE v1 kanonik sözleşmesine** (`0.1.0`, modül yolu `github.com/universal-recovery-engine/ure`) dayanmaktadır.
+Bu dokümantasyon setindeki tüm CLI komutları, HTTP REST v1 uç noktaları, MCP araç adları, depolama yolları ve çıkış kodları (`0..7`) doğrudan **URE v1 kanonik sözleşmesine** (`0.1.0`, modül yolu `github.com/ataliweb/ure`) dayanmaktadır.
 
 İngilizce derinlemesine tasarım kararları (ADR) ve protokol şartnameleri için ilgili bağlantılar:
 - [URE Protokol Şartnamesi (EN)](../13-design/protocol-specification.md)

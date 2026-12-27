@@ -13,14 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	"github.com/universal-recovery-engine/ure/internal/engine"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/health"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/recovery"
-	"github.com/universal-recovery-engine/ure/internal/saga"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	"github.com/ataliweb/ure/internal/crypto"
+	"github.com/ataliweb/ure/internal/engine"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/health"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/saga"
 )
 
 // Server serves the authenticated URE HTTP REST v1 API.

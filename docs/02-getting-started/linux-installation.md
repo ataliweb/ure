@@ -25,7 +25,7 @@ go version
 ## 2. Build the Zero-CGO Static Binary
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ure ./cmd/ure
 ```
@@ -51,7 +51,7 @@ ure version
 ```bash
 VERSION=0.1.0
 NAME=ure_${VERSION}_linux_amd64
-BASE=https://github.com/universal-recovery-engine/ure/releases/download/v${VERSION}
+BASE=https://github.com/ataliweb/ure/releases/download/v${VERSION}
 curl -fLO "$BASE/$NAME.tar.gz" -fLO "$BASE/SHA256SUMS.txt" -fLO "$BASE/SHA256SUMS.txt.sigstore.json"
 
 sha256sum -c SHA256SUMS.txt --ignore-missing   # must print "$NAME.tar.gz: OK"
@@ -64,7 +64,7 @@ To check who built the release, also verify the signature of the checksum file w
 
 ```bash
 cosign verify-blob SHA256SUMS.txt --bundle SHA256SUMS.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github\.com/universal-recovery-engine/ure/\.github/workflows/release\.yml@' \
+  --certificate-identity-regexp '^https://github\.com/ataliweb/ure/\.github/workflows/release\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

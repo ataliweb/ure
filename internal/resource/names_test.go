@@ -3,7 +3,7 @@ package resource
 import (
 	"testing"
 
-	"github.com/universal-recovery-engine/ure/internal/crypto"
+	"github.com/ataliweb/ure/internal/crypto"
 )
 
 func TestNormalizeRelPathPerPlatform(t *testing.T) {

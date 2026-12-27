@@ -1,4 +1,4 @@
-MODULE      := github.com/universal-recovery-engine/ure
+MODULE      := github.com/ataliweb/ure
 # Without the "v" of the tag, like the release binaries.
 VERSION     ?= $(patsubst v%,%,$(shell git describe --tags --always --dirty 2>/dev/null || echo "0.1.0"))
 COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")

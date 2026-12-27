@@ -9,7 +9,7 @@ Universal Recovery Engine (URE) ships four polyglot SDKs implementing one unifie
 | **Python** | `sdks/python/` | Python `3.10+` | `RecoveryEngine`, `AsyncRecoveryEngine` | None (stdlib only) |
 | **TypeScript / Node.js** | `sdks/typescript/` | Node.js `20+` | `RecoveryEngine`, `TransactionScope` | None at runtime (Node `fetch` / `child_process`) |
 | **PHP** | `sdks/php/` | PHP `8.1+` | `Ure\RecoveryEngine` (PSR-4) | None (stdlib JSON + proc/stream) |
-| **Go** | `pkg/uresdk/` | Go `1.26+` | Native embedded / HTTP client | Same module (`github.com/universal-recovery-engine/ure`) |
+| **Go** | `pkg/uresdk/` | Go `1.26+` | Native embedded / HTTP client | Same module (`github.com/ataliweb/ure`) |
 
 ## Dual-Mode Transport Architecture
 
@@ -77,7 +77,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/universal-recovery-engine/ure/pkg/uresdk"
+	"github.com/ataliweb/ure/pkg/uresdk"
 )
 
 func main() {

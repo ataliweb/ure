@@ -17,7 +17,7 @@ Because URE compiles strictly with `CGO_ENABLED=0`, **no GCC, Clang, MinGW, or M
 ## Cloning & Verifying the Environment
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 go version
@@ -30,7 +30,7 @@ CGO_ENABLED=0 go build -trimpath -o bin/ure ./cmd/ure
 On Windows PowerShell:
 
 ```powershell
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 Set-Location ure
 $env:CGO_ENABLED = "0"
 go vet ./...

@@ -24,7 +24,7 @@ Universal Recovery Engine (URE) distributes as a **single Zero-CGO static binary
 ## Quickest Source Build
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 CGO_ENABLED=0 go build -trimpath -o bin/ure ./cmd/ure
 ./bin/ure version
@@ -33,7 +33,7 @@ CGO_ENABLED=0 go build -trimpath -o bin/ure ./cmd/ure
 On Windows PowerShell:
 
 ```powershell
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 $env:CGO_ENABLED = "0"
 go build -trimpath -o bin/ure.exe ./cmd/ure

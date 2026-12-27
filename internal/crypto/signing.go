@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/universal-recovery-engine/ure/internal/config"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/config"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 // GenerateEd25519Keypair creates an Ed25519 signing keypair in outDir:

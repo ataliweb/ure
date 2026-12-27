@@ -43,7 +43,7 @@ php --version
 
 ## Build & Test Commands
 
-### 1. Core Go Engine (`github.com/universal-recovery-engine/ure`)
+### 1. Core Go Engine (`github.com/ataliweb/ure`)
 
 Build the static binary:
 

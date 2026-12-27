@@ -168,7 +168,7 @@ URE geliştirme ilkesi gereği yalnızca uygulaması ve otomatik testleri buluna
 Go 1.26+ yüklü herhangi bir Windows, Linux veya macOS makinede harici C/C++ derleyicisi gerekmeden tek bir statik ikili dosya üretebilirsiniz:
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 # Linux / macOS
@@ -330,7 +330,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/universal-recovery-engine/ure/pkg/uresdk"
+	"github.com/ataliweb/ure/pkg/uresdk"
 )
 
 func main() {

@@ -25,7 +25,7 @@ COPY pkg/ ./pkg/
 
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     go build -trimpath \
-    -ldflags="-s -w -X 'github.com/universal-recovery-engine/ure/internal/version.Version=${VERSION}' -X 'github.com/universal-recovery-engine/ure/internal/version.Commit=${COMMIT}' -X 'github.com/universal-recovery-engine/ure/internal/version.BuildDate=${BUILD_DATE}'" \
+    -ldflags="-s -w -X 'github.com/ataliweb/ure/internal/version.Version=${VERSION}' -X 'github.com/ataliweb/ure/internal/version.Commit=${COMMIT}' -X 'github.com/ataliweb/ure/internal/version.BuildDate=${BUILD_DATE}'" \
     -o /out/ure ./cmd/ure
 
 RUN mkdir -p /out/data/.ure && chmod 0700 /out/data/.ure

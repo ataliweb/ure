@@ -17,15 +17,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/audit"
-	"github.com/universal-recovery-engine/ure/internal/cas"
-	"github.com/universal-recovery-engine/ure/internal/chunker"
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/policy"
-	"github.com/universal-recovery-engine/ure/internal/resource"
+	"github.com/ataliweb/ure/internal/audit"
+	"github.com/ataliweb/ure/internal/cas"
+	"github.com/ataliweb/ure/internal/chunker"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/policy"
+	"github.com/ataliweb/ure/internal/resource"
 )
 
 // Manager orchestrates checkpoint capture, lineage, diffing, verification, tagging, deletion, and GC.

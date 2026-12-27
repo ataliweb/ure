@@ -20,18 +20,18 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/universal-recovery-engine/ure/internal/agent"
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	"github.com/universal-recovery-engine/ure/internal/engine"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/health"
-	"github.com/universal-recovery-engine/ure/internal/mcp"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/recovery"
-	"github.com/universal-recovery-engine/ure/internal/server"
-	"github.com/universal-recovery-engine/ure/pkg/uresdk"
+	"github.com/ataliweb/ure/internal/agent"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/crypto"
+	"github.com/ataliweb/ure/internal/engine"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/health"
+	"github.com/ataliweb/ure/internal/mcp"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/server"
+	"github.com/ataliweb/ure/pkg/uresdk"
 )
 
 func setupWorkspace(t *testing.T) (ctx context.Context, storageDir, dataDir string, eng *engine.Engine) {

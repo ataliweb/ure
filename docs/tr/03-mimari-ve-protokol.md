@@ -8,7 +8,7 @@ Bu belge, **Universal Recovery Engine (URE) v1** protokolünün iç mimarisini, 
 
 ## 1. Üst Düzey Bileşen Mimarisi
 
-URE, tek bir sıfır-CGO statik sistem ikili dosyası (Go `1.26+`, modül yolu `github.com/universal-recovery-engine/ure`) içinde birbirinden kesin arayüzlerle ayrılmış katmanlardan oluşur:
+URE, tek bir sıfır-CGO statik sistem ikili dosyası (Go `1.26+`, modül yolu `github.com/ataliweb/ure`) içinde birbirinden kesin arayüzlerle ayrılmış katmanlardan oluşur:
 
 ```mermaid
 flowchart TB

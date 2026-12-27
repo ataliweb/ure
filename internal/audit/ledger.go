@@ -7,9 +7,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/meta"
 )
 
 // Ledger manages the hash-chained tamper-evident audit trail.

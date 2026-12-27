@@ -13,9 +13,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 func TestLocalStoreRoundtripBitFlipAndTraversal(t *testing.T) {

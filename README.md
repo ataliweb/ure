@@ -148,7 +148,7 @@ go test -run=^$ -bench=. -benchmem -benchtime=1s ./internal/chunker ./internal/e
 ### Build Single Static Binary From Source (Windows / Linux / macOS — Zero C/C++ Compiler Needed)
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 # Linux / macOS

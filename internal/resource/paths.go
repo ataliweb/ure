@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 // NormalizeRelPath converts a relative path to canonical forward-slash form and rejects path traversal

@@ -12,7 +12,7 @@ The principal systems-language candidates evaluated were **Rust** and **Go (with
 
 ## Decision
 
-Implement the reference URE Core Engine (`github.com/universal-recovery-engine/ure`, `0.1.0`) in **Go 1.26+ compiled strictly with `CGO_ENABLED=0`**, using pure-Go dependencies across the entire critical path:
+Implement the reference URE Core Engine (`github.com/ataliweb/ure`, `0.1.0`) in **Go 1.26+ compiled strictly with `CGO_ENABLED=0`**, using pure-Go dependencies across the entire critical path:
 
 - **SQLite WAL Metadata & Adapter**: `modernc.org/sqlite` (zero-CGO transpiled SQLite).
 - **PostgreSQL Wire Driver**: `github.com/jackc/pgx/v5` (pure-Go).

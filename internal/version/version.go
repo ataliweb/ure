@@ -1,5 +1,5 @@
 // Package version holds build metadata. Release builds override it with
-// -ldflags "-X github.com/universal-recovery-engine/ure/internal/version.Version=...".
+// -ldflags "-X github.com/ataliweb/ure/internal/version.Version=...".
 package version
 
 var (

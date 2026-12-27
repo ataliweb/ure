@@ -5,7 +5,7 @@ This document defines the canonical, language-independent **Universal Recovery E
 ## 1. Protocol Identification
 
 - **Protocol version**: `v1`
-- **Reference implementation**: `github.com/universal-recovery-engine/ure` (`0.1.0`)
+- **Reference implementation**: `github.com/ataliweb/ure` (`0.1.0`)
 - **Binary artifacts**: `bin/ure` (Linux/macOS), `bin/ure.exe` (Windows)
 
 ## 2. Canonical Storage Layout (`<storage>`)

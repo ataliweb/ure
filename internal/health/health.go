@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	"github.com/universal-recovery-engine/ure/internal/resource"
+	"github.com/ataliweb/ure/internal/crypto"
+	"github.com/ataliweb/ure/internal/resource"
 )
 
 // Probe defines a post-recovery or rehearsal liveness/integrity probe.

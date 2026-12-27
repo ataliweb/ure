@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 // S3Store implements ObjectStore against any S3-compatible endpoint using pure-Go AWS Signature V4.

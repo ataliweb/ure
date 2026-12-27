@@ -10,7 +10,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 func TestPathTraversalAndSymlinkEscapeRejection(t *testing.T) {

@@ -321,7 +321,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/universal-recovery-engine/ure/pkg/uresdk"
+	"github.com/ataliweb/ure/pkg/uresdk"
 )
 
 func main() {

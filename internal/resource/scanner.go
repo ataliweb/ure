@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/meta"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/meta"
 )
 
 // ScannedFile describes a single file or symlink discovered inside a resource root.

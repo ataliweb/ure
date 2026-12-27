@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/audit"
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/recovery"
-	"github.com/universal-recovery-engine/ure/internal/resource"
+	"github.com/ataliweb/ure/internal/audit"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/resource"
 )
 
 // Guard wraps untrusted/autonomous AI agent commands with deterministic baseline checkpoints,

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/crypto"
 )
 
 func TestS3SetRetention(t *testing.T) {

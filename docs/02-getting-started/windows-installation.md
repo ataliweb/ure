@@ -17,7 +17,7 @@ go version
 ## 2. Build from Source (PowerShell)
 
 ```powershell
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 $env:CGO_ENABLED = "0"
 go build -trimpath -ldflags="-s -w" -o bin\ure.exe .\cmd\ure
@@ -64,7 +64,7 @@ ure version
 ```powershell
 $version = "0.1.0"
 $name = "ure_${version}_windows_amd64"
-$base = "https://github.com/universal-recovery-engine/ure/releases/download/v$version"
+$base = "https://github.com/ataliweb/ure/releases/download/v$version"
 Invoke-WebRequest "$base/$name.zip" -OutFile "$name.zip" -UseBasicParsing
 Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile SHA256SUMS.txt -UseBasicParsing
 

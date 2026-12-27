@@ -20,7 +20,7 @@ Bu rehberde **Universal Recovery Engine (URE) v0.1.0** ikili dosyasını Windows
 
 ```powershell
 # Depoyu klonlayın ve proje dizinine geçin
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 # Sıfır-CGO statik ikili dosya derleme
@@ -42,7 +42,7 @@ $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 ### Linux
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ure ./cmd/ure
@@ -56,7 +56,7 @@ ure version
 ### macOS (Apple Silicon & Intel)
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ure ./cmd/ure

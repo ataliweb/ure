@@ -17,16 +17,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/audit"
-	"github.com/universal-recovery-engine/ure/internal/cas"
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/health"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/policy"
-	"github.com/universal-recovery-engine/ure/internal/resource"
+	"github.com/ataliweb/ure/internal/audit"
+	"github.com/ataliweb/ure/internal/cas"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/health"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/policy"
+	"github.com/ataliweb/ure/internal/resource"
 )
 
 // State represents one of the canonical WAIJ recovery state machine states.
