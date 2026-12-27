@@ -37,15 +37,17 @@ URE ships a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `
 | --- | --- | --- |
 | `ure_status` | Workspace status, counts, lock state, pending journals | No |
 | `ure_resource_list` | List registered explicit resources | No |
-| `ure_resource_add` | Register a resource (`id`, `kind`, `path`, optional excludes/dsn) | Yes |
+| `ure_resource_add` | Register a new resource (`id`, `kind`, `path`, optional excludes/dsn) | Yes |
 | `ure_checkpoint_create` | Create a labeled/tagged snapshot before risky edits | Yes |
 | `ure_checkpoint_list` | List available checkpoints | No |
-| `ure_checkpoint_diff` | Compute structural & entropy diff (`base`, `target`/`working`) | No |
+| `ure_checkpoint_diff` | Compute structural & entropy diff (`base_id`, `target_id`; default `working`) | No |
 | `ure_checkpoint_verify` | Deep Merkle + optional Ed25519 verification | No |
 | `ure_recovery_plan` | Dry-run blast-radius plan without mutating targets | No |
 | `ure_recovery_rehearsal` | Isolated sandbox restore verification & RTO check | No (live) |
 | `ure_recovery_execute` | Crash-safe two-phase recovery (subject to policy & approval) | Yes |
 | `ure_audit_verify` | Verify hash-chained audit ledger integrity | No |
+
+`ure_recovery_execute` accepts `approve` and `skip_safety` only if you start the server with `ure mcp serve --allow-approve`. Without it, a policy with `require_approval=true` always needs a human, a recovery that changes files matching `immutable_globs` is refused, and `ure_resource_add` cannot point an existing ID at another path.
 
 ### Sample MCP Host Configuration
 
@@ -88,6 +90,10 @@ ure agent guard \
    - Deleted more than `--max-deleted` files.
    - Triggered a Shannon entropy spike exceeding `--max-entropy-delta` (potential encryption/binary corruption).
 5. If violated and `--auto-revert=true`, executes safe recovery back to the baseline checkpoint, records the breach in the audit ledger, and exits with code **`5`** (`ERR_POLICY`).
+
+The revert also works if the agent deleted a whole registered directory, planted a symlink pointing outside it, or if you press Ctrl+C. All `URE_*` variables are removed from the environment of the command. Processes it leaves behind are ended before the check, except in an interactive terminal on Unix.
+
+Files you excluded with `--exclude` are not in the checkpoint. If one matches a deny glob and changes, that is reported as a violation, but it **cannot be reverted**. Do not exclude what you want to protect. Without a violation, the exit code of the wrapped command is passed on.
 
 ## Honest Security Reminder
 

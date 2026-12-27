@@ -10,7 +10,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 func TestPathTraversalAndSymlinkEscapeRejection(t *testing.T) {
@@ -113,7 +113,7 @@ func TestSQLiteOnlineSnapshotAndIntegrity(t *testing.T) {
 func TestPostgresUnreachableHonestDiagnosticsAndRedaction(t *testing.T) {
 	ctx := context.Background()
 	dest := filepath.Join(t.TempDir(), "pg.json")
-	_, err := SnapshotPostgres(ctx, "postgres://user:supersecretpw@127.0.0.1:1/nonexistent?connect_timeout=1", dest, false)
+	_, err := SnapshotPostgres(ctx, "postgres://user:supersecretpw@127.0.0.1:1/nonexistent?connect_timeout=1", dest)
 	if err == nil {
 		t.Fatal("expected error connecting to unreachable postgres server")
 	}

@@ -25,6 +25,8 @@ The `ure serve` daemon exposes the URE v1 HTTP/JSON API on `127.0.0.1:8420` by d
 | `POST` | `/v1/checkpoints/{id}/verify` | Yes | Deep Merkle + optional Ed25519 verification |
 | `GET` | `/v1/checkpoints/{id}/diff/{target}` | Yes | Structural & entropy diff (`target` = checkpoint ID or `working`) |
 | `POST` | `/v1/gc` | Yes | Mark-and-sweep CAS garbage collection (supports dry-run flag) |
+| `POST` | `/v1/checkpoints/prune` | Yes | Apply the retention policy. **Deletes unless `dry_run` is true** |
+| `POST` | `/v1/doctor` | Yes | Inspect interrupted recoveries; `heal: true` resolves them. An unhealthy result is a normal answer with `healthy: false` |
 | `GET` | `/v1/history` | Yes | Operation history log |
 | `POST` | `/v1/recovery/plan` | Yes | Dry-run recovery plan & blast-radius report |
 | `POST` | `/v1/recovery/execute` | Yes | Crash-safe WAIJ two-phase recovery |
@@ -39,6 +41,27 @@ The `ure serve` daemon exposes the URE v1 HTTP/JSON API on `127.0.0.1:8420` by d
 | `GET` | `/v1/audit` | Yes | List hash-chained audit ledger entries |
 | `GET` | `/v1/audit/verify` | Yes | Recompute & verify entire SHA-256 audit chain |
 | `GET` | `/v1/metrics` | Yes | Prometheus exposition metrics |
+
+## Request Fields
+
+Bodies are decoded strictly: an unknown field is answered with `400`, never ignored.
+
+| Endpoint | Fields |
+| --- | --- |
+| `POST /v1/resources` | `id`, `kind`, `path`, `excludes`, `dsn` |
+| `POST /v1/checkpoints` | `label`, `parent_id`, `tags`, `sign_key_path`, `worm_hours`, `resource_ids` (default: all; an unknown ID is `404`) |
+| `POST /v1/checkpoints/{id}/verify` | `pub_key_path` |
+| `POST /v1/gc`, `POST /v1/checkpoints/prune` | `dry_run` |
+| `POST /v1/doctor` | `heal` |
+| `GET /v1/audit/verify` | query `expect_head`: fails if the ledger no longer contains this hash |
+| `POST /v1/recovery/execute` | `checkpoint_id`, `approve`, `skip_safety`, `pub_key_path`, `health_checks` |
+| `POST /v1/recovery/rehearsal` | `checkpoint_id`, `keep_sandbox`, `pub_key_path`, `health_checks` |
+| `POST /v1/transactions` | `label`, `idempotency_key` |
+| `POST /v1/transactions/{id}/compensations` | `name`, `kind`, `target`, `method`, `payload` (a string; JSON must be encoded) |
+| `POST /v1/transactions/{id}/abort` | `approve` |
+| `PUT /v1/policy` | Any [policy field](configuration-reference.md); fields you leave out keep their value |
+
+An entry of `health_checks` has `kind` (`http`, `tcp`, `sqlite`, `file_hash`), `target`, and optionally `timeout_ms` (default 5000), `expected_status` (http; default any 2xx) and `expected`. Key paths are paths on the server.
 
 ## Representative Requests & Responses
 
@@ -101,7 +124,9 @@ curl -s -X POST http://127.0.0.1:8420/v1/recovery/execute \
   -d '{
     "checkpoint_id": "<id>",
     "approve": true,
-    "health_http": "http://127.0.0.1:8080/health"
+    "health_checks": [
+      {"kind": "http", "target": "http://127.0.0.1:8080/health", "expected_status": 200, "timeout_ms": 3000}
+    ]
   }'
 ```
 
@@ -121,7 +146,7 @@ curl -s -X POST http://127.0.0.1:8420/v1/transactions/<tx_id>/compensations \
     "kind": "http",
     "target": "http://127.0.0.1:9000/undo",
     "method": "POST",
-    "payload": {"tx": "mig-042"}
+    "payload": "{\"tx\":\"mig-042\"}"
   }'
 
 curl -s -X POST http://127.0.0.1:8420/v1/transactions/<tx_id>/abort \
@@ -138,8 +163,12 @@ Errors return JSON envelopes containing the structured `ERR_*` code (see [Error 
 | --- | --- |
 | `400 Bad Request` | `ERR_INVALID_INPUT`, `ERR_CONFIG` |
 | `401 Unauthorized` | Missing or invalid Bearer token |
-| `403 Forbidden` | `ERR_POLICY`, `ERR_APPROVAL_REQUIRED` |
+| `403 Forbidden` | `ERR_POLICY`, `ERR_APPROVAL_REQUIRED`, `ERR_WORM_LOCKED` |
 | `404 Not Found` | `ERR_NOT_FOUND` |
-| `409 Conflict` / `423 Locked` | `ERR_LOCKED`, `ERR_WORM_LOCKED` |
 | `422 Unprocessable Entity` | `ERR_INTEGRITY`, `ERR_SIGNATURE`, `ERR_CRYPTO` |
-| `500 Internal Server Error` | `ERR_INTERNAL`, `ERR_IO`, `ERR_HEALTH_CHECK_FAILED` |
+| `423 Locked` | `ERR_LOCKED` |
+| `429 Too Many Requests` | Rate limit of the daemon |
+| `500 Internal Server Error` | `ERR_INTERNAL`, `ERR_IO` |
+| `502 Bad Gateway` | `ERR_HEALTH_CHECK_FAILED` (live state was rolled back) |
+
+Where a report exists (verify, rehearsal, execute, abort), its fields are in the same JSON object next to `error`.

@@ -7,15 +7,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
-	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/audit"
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/engine"
-	"github.com/universal-recovery-engine/ure/internal/health"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/audit"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	"github.com/ataliweb/ure/internal/engine"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/health"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/saga"
 )
 
 // Client is the native Go SDK for Universal Recovery Engine (URE).
@@ -45,14 +47,13 @@ func OpenLocal(ctx context.Context, storageDir string) (*Client, error) {
 	return &Client{local: eng}, nil
 }
 
-// NewHTTPClient creates a remote SDK Client targeting `ure serve`.
+// NewHTTPClient creates a remote SDK Client targeting `ure serve`. Checkpoints and recoveries may take
+// long, so there is no fixed timeout: bound calls with their context.
 func NewHTTPClient(baseURL, token string) *Client {
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		token:   token,
-		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
-		},
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		token:      token,
+		httpClient: &http.Client{},
 	}
 }
 
@@ -89,12 +90,12 @@ func (c *Client) UnregisterResource(ctx context.Context, id string) error {
 	if c.local != nil {
 		return c.local.RemoveResource(ctx, id, "", "sdk")
 	}
-	return c.doJSON(ctx, http.MethodDelete, "/v1/resources/"+id, nil, nil)
+	return c.doJSON(ctx, http.MethodDelete, "/v1/resources/"+url.PathEscape(id), nil, nil)
 }
 
 func (c *Client) ListResources(ctx context.Context) ([]meta.Resource, error) {
 	if c.local != nil {
-		return c.local.Store.ListResources(ctx)
+		return c.local.ListResourcesRedacted(ctx)
 	}
 	var out []meta.Resource
 	if err := c.doJSON(ctx, http.MethodGet, "/v1/resources", nil, &out); err != nil {
@@ -132,6 +133,92 @@ func (c *Client) CreateCheckpoint(ctx context.Context, req CheckpointRequest) (*
 	return &out, nil
 }
 
+// DeleteCheckpoint removes a checkpoint. WORM-locked checkpoints and those still in use are refused.
+func (c *Client) DeleteCheckpoint(ctx context.Context, id string) error {
+	if c.local != nil {
+		return c.local.DeleteCheckpoint(ctx, id, "", "sdk")
+	}
+	return c.doJSON(ctx, http.MethodDelete, "/v1/checkpoints/"+url.PathEscape(id), nil, nil)
+}
+
+// PruneCheckpoints applies the retention policy. With dryRun it only reports what would be deleted.
+func (c *Client) PruneCheckpoints(ctx context.Context, dryRun bool) (*checkpoint.PruneReport, error) {
+	if c.local != nil {
+		return c.local.Prune(ctx, dryRun, "", "sdk")
+	}
+	var out checkpoint.PruneReport
+	err := c.doJSON(ctx, http.MethodPost, "/v1/checkpoints/prune", map[string]bool{"dry_run": dryRun}, &out)
+	return &out, err
+}
+
+// GC deletes chunks that no checkpoint references. With dryRun it only reports them.
+func (c *Client) GC(ctx context.Context, dryRun bool) (*checkpoint.GCReport, error) {
+	if c.local != nil {
+		return c.local.GC(ctx, dryRun, "", "sdk")
+	}
+	var out checkpoint.GCReport
+	err := c.doJSON(ctx, http.MethodPost, "/v1/gc", map[string]bool{"dry_run": dryRun}, &out)
+	return &out, err
+}
+
+// Doctor reports interrupted recoveries and, with heal, reconciles them. Check Healthy in the report:
+// an unhealthy workspace is not an error.
+func (c *Client) Doctor(ctx context.Context, heal bool) (*recovery.DoctorReport, error) {
+	if c.local != nil {
+		return c.local.Doctor(ctx, heal, "", "sdk")
+	}
+	var out recovery.DoctorReport
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/doctor", map[string]bool{"heal": heal}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// History lists recovery operations, newest first.
+func (c *Client) History(ctx context.Context, limit int) ([]meta.OperationRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if c.local != nil {
+		return c.local.Store.ListOperations(ctx, limit)
+	}
+	var out []meta.OperationRecord
+	err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/v1/history?limit=%d", limit), nil, &out)
+	return out, err
+}
+
+func (c *Client) GetPolicy(ctx context.Context) (*meta.Policy, error) {
+	if c.local != nil {
+		return c.local.Policy.Get(ctx)
+	}
+	var out meta.Policy
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/policy", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SetPolicy replaces the whole policy; start from GetPolicy to change single fields.
+func (c *Client) SetPolicy(ctx context.Context, p meta.Policy) error {
+	if c.local != nil {
+		return c.local.SetPolicy(ctx, p, "", "sdk")
+	}
+	return c.doJSON(ctx, http.MethodPut, "/v1/policy", p, nil)
+}
+
+// ListAudit lists audit entries, newest first.
+func (c *Client) ListAudit(ctx context.Context, limit int) ([]meta.AuditEntry, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if c.local != nil {
+		return c.local.Audit.List(ctx, limit)
+	}
+	var out []meta.AuditEntry
+	err := c.doJSON(ctx, http.MethodGet, fmt.Sprintf("/v1/audit?limit=%d", limit), nil, &out)
+	return out, err
+}
+
 func (c *Client) ListCheckpoints(ctx context.Context) ([]meta.CheckpointRecord, error) {
 	if c.local != nil {
 		return c.local.Checkpoints.List(ctx)
@@ -148,7 +235,7 @@ func (c *Client) InspectCheckpoint(ctx context.Context, id string) (*checkpoint.
 		return c.local.Checkpoints.Inspect(ctx, id)
 	}
 	var out checkpoint.InspectResult
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/checkpoints/"+id, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/checkpoints/"+url.PathEscape(id), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -162,7 +249,7 @@ func (c *Client) Diff(ctx context.Context, baseID, targetID string) (*checkpoint
 		return c.local.Checkpoints.Diff(ctx, baseID, targetID)
 	}
 	var out checkpoint.DiffReport
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/checkpoints/"+baseID+"/diff/"+targetID, nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/checkpoints/"+url.PathEscape(baseID)+"/diff/"+url.PathEscape(targetID), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -173,7 +260,7 @@ func (c *Client) Verify(ctx context.Context, id, pubKeyPath string) (*checkpoint
 		return c.local.VerifyCheckpoint(ctx, id, pubKeyPath)
 	}
 	var out checkpoint.VerifyReport
-	err := c.doJSON(ctx, http.MethodPost, "/v1/checkpoints/"+id+"/verify", map[string]string{"pub_key_path": pubKeyPath}, &out)
+	err := c.doJSON(ctx, http.MethodPost, "/v1/checkpoints/"+url.PathEscape(id)+"/verify", map[string]string{"pub_key_path": pubKeyPath}, &out)
 	return &out, err
 }
 
@@ -212,20 +299,24 @@ func (c *Client) Recover(ctx context.Context, req RecoverRequest) (*recovery.Exe
 	return &out, err
 }
 
-func (c *Client) Rehearse(ctx context.Context, checkpointID string, keepSandbox bool, probes []health.Probe) (*recovery.RehearseReport, error) {
+type RehearseRequest struct {
+	CheckpointID string         `json:"checkpoint_id"`
+	KeepSandbox  bool           `json:"keep_sandbox,omitempty"`
+	HealthChecks []health.Probe `json:"health_checks,omitempty"`
+	PubKeyPath   string         `json:"pub_key_path,omitempty"`
+}
+
+func (c *Client) Rehearse(ctx context.Context, req RehearseRequest) (*recovery.RehearseReport, error) {
 	if c.local != nil {
 		return c.local.Recovery.Rehearse(ctx, recovery.RehearseOptions{
-			CheckpointID: checkpointID,
-			KeepSandbox:  keepSandbox,
-			HealthProbes: probes,
+			CheckpointID: req.CheckpointID,
+			KeepSandbox:  req.KeepSandbox,
+			HealthProbes: req.HealthChecks,
+			PubKeyPath:   req.PubKeyPath,
 		})
 	}
 	var out recovery.RehearseReport
-	err := c.doJSON(ctx, http.MethodPost, "/v1/recovery/rehearsal", map[string]any{
-		"checkpoint_id": checkpointID,
-		"keep_sandbox":  keepSandbox,
-		"health_checks": probes,
-	}, &out)
+	err := c.doJSON(ctx, http.MethodPost, "/v1/recovery/rehearsal", req, &out)
 	return &out, err
 }
 
@@ -251,10 +342,10 @@ func (c *Client) BeginTransaction(ctx context.Context, label, idempotencyKey str
 
 func (c *Client) AddCompensation(ctx context.Context, txID, name, kind, target, method, payload string) (*meta.CompensationRecord, error) {
 	if c.local != nil {
-		return c.local.Saga.AddCompensation(ctx, txID, name, kind, target, method, payload)
+		return c.local.AddCompensation(ctx, txID, name, kind, target, method, payload, "", "sdk")
 	}
 	var out meta.CompensationRecord
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/transactions/"+txID+"/compensations", map[string]string{
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/transactions/"+url.PathEscape(txID)+"/compensations", map[string]string{
 		"name":    name,
 		"kind":    kind,
 		"target":  target,
@@ -268,23 +359,30 @@ func (c *Client) AddCompensation(ctx context.Context, txID, name, kind, target, 
 
 func (c *Client) CommitTransaction(ctx context.Context, txID string) (*meta.TransactionRecord, error) {
 	if c.local != nil {
-		return c.local.Saga.Commit(ctx, txID, "", "sdk")
+		return c.local.CommitTransaction(ctx, txID, "", "sdk")
 	}
 	var out meta.TransactionRecord
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/transactions/"+txID+"/commit", nil, &out); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/transactions/"+url.PathEscape(txID)+"/commit", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-func (c *Client) AbortTransaction(ctx context.Context, txID string, approve bool) error {
+// AbortTransaction runs the compensations in reverse order and restores the baseline. The result is also
+// returned with an error, and then tells which compensations have run.
+func (c *Client) AbortTransaction(ctx context.Context, txID string, approve bool) (*saga.AbortResult, error) {
 	if c.local != nil {
-		return c.local.WithWriteLock(func() error {
-			_, err := c.local.Saga.Abort(ctx, txID, approve, "", "sdk")
-			return err
+		var res *saga.AbortResult
+		err := c.local.WithWriteLock(func() error {
+			var aerr error
+			res, aerr = c.local.Saga.Abort(ctx, txID, approve, "", "sdk")
+			return aerr
 		})
+		return res, err
 	}
-	return c.doJSON(ctx, http.MethodPost, "/v1/transactions/"+txID+"/abort", map[string]bool{"approve": approve}, nil)
+	var out saga.AbortResult
+	err := c.doJSON(ctx, http.MethodPost, "/v1/transactions/"+url.PathEscape(txID)+"/abort", map[string]bool{"approve": approve}, &out)
+	return &out, err
 }
 
 func (c *Client) ListTransactions(ctx context.Context) ([]meta.TransactionRecord, error) {
@@ -331,15 +429,62 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 		return err
 	}
 	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+	const maxResponse = 1 << 30
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("URE HTTP %s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	if len(raw) > maxResponse {
+		return uerr.IO(fmt.Sprintf("URE HTTP %s %s: response exceeds %d bytes", method, path, maxResponse), nil)
 	}
-	if out != nil && len(respBytes) > 0 {
-		return json.Unmarshal(respBytes, out)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return httpError(method, path, resp.StatusCode, raw, out)
+	}
+	if out != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, out)
 	}
 	return nil
+}
+
+// httpError turns an error response into the *Error a local call would have returned. Reports that come
+// with an error, such as a rolled back recovery, are decoded into out.
+func httpError(method, path string, status int, raw []byte, out any) error {
+	var body struct {
+		Report json.RawMessage `json:"report"`
+		Error  json.RawMessage `json:"error"`
+		Desc   string          `json:"failure_desc"`
+	}
+	var detail struct {
+		Code     string `json:"code"`
+		Message  string `json:"message"`
+		ExitCode int    `json:"exit_code"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	_ = json.Unmarshal(body.Error, &detail)
+	if out != nil {
+		report := raw
+		if len(body.Report) > 0 {
+			report = body.Report
+		}
+		_ = json.Unmarshal(report, out)
+	}
+	if detail.Message == "" {
+		detail.Message = body.Desc
+	}
+	if detail.Message == "" {
+		detail.Message = strings.TrimSpace(string(raw))
+		if len(detail.Message) > 500 {
+			detail.Message = detail.Message[:500]
+		}
+	}
+	if detail.Code == "" {
+		detail.Code, detail.ExitCode = uerr.CodeInternal, uerr.ExitGeneral
+		if status == http.StatusUnprocessableEntity {
+			detail.Code, detail.ExitCode = uerr.CodeIntegrity, uerr.ExitIntegrity
+		}
+	}
+	if detail.ExitCode == 0 {
+		detail.ExitCode = uerr.ExitGeneral
+	}
+	return uerr.New(detail.Code, detail.ExitCode, fmt.Sprintf("%s (HTTP %d from %s %s)", detail.Message, status, method, path))
 }

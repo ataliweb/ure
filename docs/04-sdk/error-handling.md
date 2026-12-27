@@ -10,10 +10,10 @@ URE maps every failure consistently across CLI exit codes (`0..7`), HTTP REST v1
 | `1` | `ERR_INTERNAL`, `ERR_IO` | `500` | Maybe (after inspection) | Alert operator; check disk space, permissions, and `ure doctor` |
 | `2` | `ERR_INVALID_INPUT`, `ERR_CONFIG` | `400` | No | Fix invalid flags, glob patterns, URLs, or `config.json` |
 | `3` | `ERR_NOT_FOUND` | `404` | No | Verify checkpoint, resource, or transaction ID exists |
-| `4` | `ERR_INTEGRITY`, `ERR_SIGNATURE`, `ERR_CRYPTO` | `422` / `400` | No | **Fail closed!** Halt deploy; verify KEK/passphrase, signing key, and run `ure checkpoint verify` |
-| `5` | `ERR_POLICY`, `ERR_APPROVAL_REQUIRED`, `ERR_WORM_LOCKED` | `403` / `423` | No (needs policy change / approval) | Obtain approval (`--approve`), wait for WORM expiry, or review entropy/glob violation |
-| `6` | `ERR_HEALTH_CHECK_FAILED` | `500` / `409` | Inspect before retry | Target was **auto-rolled back** to safety checkpoint; inspect failing app health logs |
-| `7` | `ERR_LOCKED` | `409` / `423` | Yes (with jittered backoff) | Another mutating process holds `workspace.lock`; retry after brief delay |
+| `4` | `ERR_INTEGRITY`, `ERR_SIGNATURE`, `ERR_CRYPTO` | `422` | No | **Fail closed!** Halt deploy; verify KEK/passphrase, signing key, and run `ure checkpoint verify` |
+| `5` | `ERR_POLICY`, `ERR_APPROVAL_REQUIRED`, `ERR_WORM_LOCKED` | `403` | No (needs policy change / approval) | Obtain approval (`--approve`), wait for WORM expiry, or review entropy/glob violation |
+| `6` | `ERR_HEALTH_CHECK_FAILED` | `502` | Inspect before retry | Target was **auto-rolled back** to safety checkpoint; inspect failing app health logs |
+| `7` | `ERR_LOCKED` | `423` | Yes (with jittered backoff) | Another mutating process holds `workspace.lock`; retry after brief delay |
 
 ## Handling Lock Contention (`7` / `ERR_LOCKED`)
 
@@ -34,7 +34,17 @@ def checkpoint_with_retry(engine: RecoveryEngine, label: str, attempts: int = 3)
             raise
 ```
 
-*(Note: verify the exact exported exception attribute name in your installed `sdks/python/` package release.)*
+## When the Rollback of a Transaction Fails
+
+`transaction()` / `withTransaction()` abort automatically when your code throws. If that abort fails too, your changes are still in place and the caller must know:
+
+| SDK | What you get |
+| --- | --- |
+| Python | Your original exception, with a note (`URE transaction abort failed: ...`, Python 3.11+) and `tx.abort_error` set |
+| TypeScript | `UreError` "could not be rolled back"; your error is its `cause` |
+| PHP | `UreException` "could not be rolled back"; your exception is `getPrevious()` |
+
+A failed abort can be retried with `ure tx abort <tx_id> --approve`; compensations that already ran are skipped.
 
 ## Handling Health-Probe Auto-Rollback (`6` / `ERR_HEALTH_CHECK_FAILED`)
 

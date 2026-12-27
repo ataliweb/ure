@@ -16,9 +16,9 @@ Implement explicit **Scoped Recovery Transactions / Sagas** strictly separated f
    - `tx begin --label <label> [--idempotency-key <key>]` opens a mutable transaction anchored to an immutable baseline `checkpoint_id`.
    - `tx compensate <tx-id> --name <step> --kind <http|file_delete|sql> --target <url_or_path> [--method POST] [--payload <json>]` appends an ordered compensation step.
    - `tx commit <tx-id>` seals the transaction cleanly without rollback.
-   - `tx abort <tx-id> [--approve]` restores registered local resources via the WAIJ orchestrator back to the baseline checkpoint **and** executes registered compensations in **reverse (LIFO) order**.
+   - `tx abort <tx-id> [--approve]` executes registered compensations in **reverse (LIFO) order** and then restores registered local resources via the WAIJ orchestrator back to the baseline checkpoint.
 2. **Idempotency Keys**: Optional `--idempotency-key` prevents duplicate logical transaction registration on retries.
-3. **Explicit Audit & Failure Reporting**: Every compensation outcome is persisted in `metadata.db` and `audit_log`; failed remote compensations are surfaced loudly rather than masked as silent rollback success.
+3. **Explicit Audit & Failure Reporting**: Every compensation outcome is persisted in `metadata.db` and the audit ledger; failed remote compensations are surfaced loudly rather than masked as silent rollback success.
 4. **SDK Idioms**: Mapped onto Python `async with engine.transaction(...)`, TypeScript/PHP `try/catch` scopes, and HTTP REST v1 (`/v1/transactions/*`).
 
 ## Alternatives Considered

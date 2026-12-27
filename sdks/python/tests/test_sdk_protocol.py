@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import socket
 import sys
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -33,7 +36,10 @@ from ure import (  # noqa: E402
     UreValidationError,
     recoverable_task,
 )
+from ure.agent import _matches_glob  # noqa: E402
 from ure.errors import error_for_exit_code  # noqa: E402
+from ure.models import AuditVerification  # noqa: E402
+from ure.transport import resolve_binary_path  # noqa: E402
 
 
 class MockState:
@@ -139,6 +145,16 @@ def make_handler(state: MockState) -> type[BaseHTTPRequestHandler]:
                     self._send(201, rec)
                     return
 
+            if path_only == "/v1/checkpoints/prune" and method == "POST":
+                assert body is not None
+                self._send(200, {"dry_run": body["dry_run"], "kept": 1, "pruned": [], "protected": {}})
+                return
+
+            if path_only == "/v1/doctor" and method == "POST":
+                assert body is not None
+                self._send(200, {"healthy": False, "healed": body["heal"], "findings": []})
+                return
+
             if path_only.startswith("/v1/checkpoints/"):
                 rest = path_only.removeprefix("/v1/checkpoints/")
                 parts = rest.split("/")
@@ -148,7 +164,7 @@ def make_handler(state: MockState) -> type[BaseHTTPRequestHandler]:
                         if cid not in state.checkpoints:
                             self._send(404, {"error": "not found", "exit_code": 3})
                             return
-                        self._send(200, state.checkpoints[cid])
+                        self._send(200, {"record": state.checkpoints[cid], "manifest": {"files": []}})
                         return
                     if method == "DELETE":
                         if cid not in state.checkpoints:
@@ -201,8 +217,15 @@ def make_handler(state: MockState) -> type[BaseHTTPRequestHandler]:
                     {
                         "checkpoint_id": body["checkpoint_id"],
                         "requires_approval": True,
-                        "actions": [{"path": "app.conf", "action": "restore"}],
-                        "conflicts": [],
+                        "policy_allowed": False,
+                        "policy_reason": "approval required",
+                        "diff": {
+                            "added": [{"rel_path": "new.txt"}],
+                            "modified": [{"rel_path": "app.conf"}],
+                            "deleted": [],
+                            "entropy_delta": 0.5,
+                            "immutable_violations": ["app.conf"],
+                        },
                     },
                 )
                 return
@@ -240,6 +263,11 @@ def make_handler(state: MockState) -> type[BaseHTTPRequestHandler]:
                     return
                 if method == "POST":
                     assert body is not None
+                    key = body.get("idempotency_key")
+                    for old in state.transactions.values():
+                        if key and old["idempotency_key"] == key:
+                            self._send(201, old)
+                            return
                     state.tx_seq += 1
                     tid = f"tx-{state.tx_seq:04d}"
                     rec = {
@@ -363,6 +391,12 @@ class TestPythonSdkProtocol(unittest.TestCase):
 
                 plan = engine.plan_recovery(chk.id)
                 self.assertTrue(plan.requires_approval)
+                self.assertEqual((plan.policy_allowed, plan.policy_reason), (False, "approval required"))
+                self.assertEqual(
+                    plan.actions,
+                    [{"action": "delete", "path": "new.txt"}, {"action": "restore", "path": "app.conf"}],
+                )
+                self.assertEqual((plan.conflicts, plan.entropy_delta), (["app.conf"], 0.5))
 
                 rec = engine.recover(
                     chk.id,
@@ -433,6 +467,151 @@ class TestPythonSdkProtocol(unittest.TestCase):
             self.assertTrue(guard.reverted)
             self.assertEqual(self.state.transactions["tx-0002"]["status"], "ABORTED")
             self.state.diff_override = None
+
+    def _engine(self) -> RecoveryEngine:
+        return RecoveryEngine(storage=self.storage, endpoint=self.endpoint, api_token=self.token)
+
+    def test_finished_transaction_is_not_reused(self) -> None:
+        engine = self._engine()
+        with self.assertRaises(RuntimeError), engine.transaction("t", idempotency_key="k"):
+            raise RuntimeError("boom")
+        ran = False
+        with self.assertRaises(UreValidationError):
+            with engine.transaction("t", idempotency_key="k"):
+                ran = True
+        self.assertFalse(ran)
+
+    def test_guard_follows_engine_rules(self) -> None:
+        for path, pattern, expected in [
+            ("sub/x.env", "x.env", True),
+            ("sub/.env", ".env*", True),
+            ("a.txt", "**/a.txt", True),
+            ("x/y/a.txt", "**/a.txt", True),
+            ("secrets/a/b", "secrets/**", True),
+            ("secrets/a/b", "secrets/*", False),
+            ("src/node_modules/p/i.js", "**/node_modules/**", True),
+            ("k1.pem", "k[0-9].pem", True),
+            ("kx.pem", "k[^0-9].pem", True),
+            ("k1.pem", "k[^0-9].pem", False),
+            ("a+b.txt", "a+?.txt", True),
+            ("notes.txt", "", False),
+        ]:
+            self.assertEqual(_matches_glob(path, pattern), expected, (path, pattern))
+
+        engine = self._engine()
+        for extra in ({"max_file_entropy_delta": 7.7}, {"immutable_violations": ["a"]}):
+            self.state.diff_override = {"modified": [{"rel_path": "a"}], "entropy_delta": 0.1, **extra}
+            with self.assertRaises(UrePolicyError):
+                with AgentGuard(engine, label="g", max_entropy_delta=1.0) as guard:
+                    pass
+            self.assertTrue(guard.reverted)
+
+    def test_guard_reverts_when_the_check_fails(self) -> None:
+        engine = self._engine()
+        with patch.object(engine, "diff", side_effect=UreError("diff failed")):
+            with self.assertRaisesRegex(UreError, "diff failed"):
+                with AgentGuard(engine, label="g") as guard:
+                    pass
+        self.assertTrue(guard.reverted)
+        self.assertEqual(self.state.transactions["tx-0001"]["status"], "ABORTED")
+
+    def test_http_error_keeps_the_report(self) -> None:
+        self.state.forced_error = (
+            502,
+            {
+                "report": {"op_id": "rec-1", "rolled_back": True},
+                "error": {"code": "ERR_HEALTH_CHECK_FAILED", "message": "down", "exit_code": 6},
+            },
+        )
+        with self.assertRaises(UreHealthCheckError) as ctx:
+            self._engine().recover("chk-1")
+        self.assertTrue(ctx.exception.details["report"]["rolled_back"])
+
+        broken = {"valid": False, "entries": 5, "broken_seq": 3, "failure_desc": "hash mismatch"}
+        self.state.forced_error = (422, broken)
+        with self.assertRaisesRegex(UreIntegrityError, "^hash mismatch$") as audit:
+            self._engine().verify_audit()
+        rep = AuditVerification.from_dict(audit.exception.details)
+        self.assertEqual((rep.broken_at, rep.errors), (3, ["hash mismatch"]))
+
+    def test_lost_connection_is_a_ure_error(self) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as srv:
+            url = f"http://127.0.0.1:{srv.getsockname()[1]}"
+
+            def drop_first() -> None:
+                conn, _ = srv.accept()
+                conn.recv(65536)
+                conn.close()
+
+            thread = threading.Thread(target=drop_first)
+            thread.start()
+            engine = RecoveryEngine(storage=self.storage, endpoint=url, timeout=0.5)
+            with self.assertRaisesRegex(UreError, "failed"):
+                engine.status()
+            thread.join()
+            with self.assertRaisesRegex(UreError, "timed out"):
+                engine.status()
+
+    def test_delete_requires_yes_and_new_routes(self) -> None:
+        engine = self._engine()
+        with self.assertRaises(UreValidationError):
+            engine.delete_checkpoint("chk-1", yes=False)
+        self.assertEqual(self.state.requests, [])
+        self.assertTrue(engine.prune(dry_run=True)["dry_run"])
+        self.assertTrue(engine.doctor(heal=True)["healed"])
+        engine.checkpoint("part", resource_ids=["a"])
+        self.assertEqual(self.state.requests[-1][3]["resource_ids"], ["a"])
+        with self.assertRaises(UreValidationError):
+            engine.set_policy({"immutable_globs": "*.pem"})
+
+    def test_cli_arguments(self) -> None:
+        transport = CliTransport(storage=self.storage, binary_path=sys.executable)
+        engine = RecoveryEngine(transport=transport)
+        with patch.object(transport, "request_cli", return_value={}) as cli:
+            engine.set_policy(
+                {"require_approval": True, "retain_count": 5, "immutable_globs": [], "updated_at": "x"}
+            )
+            engine.set_policy({"immutable_globs": ["*.pem"], "retain_count": None})
+            engine.prune(dry_run=True)
+            engine.prune()
+            engine.checkpoint("part", resource_ids=["a", "b"])
+            for bad in ({"require_aproval": True}, {"immutable_globs": "*.pem"}):
+                with self.assertRaises(UreValidationError):
+                    engine.set_policy(bad)
+        self.assertEqual(
+            [c.args[0] for c in cli.call_args_list],
+            [
+                ["policy", "set", "--require-approval=true", "--retain-count=5", "--clear-immutable-globs"],
+                ["policy", "set", "--immutable-glob", "*.pem"],
+                ["checkpoint", "prune", "--dry-run"],
+                ["checkpoint", "prune", "--yes"],
+                ["checkpoint", "create", "--label", "part", "--resource", "a", "--resource", "b"],
+            ],
+        )
+
+    def test_doctor_returns_unhealthy_report(self) -> None:
+        engine = RecoveryEngine(storage=self.storage, binary_path=sys.executable)
+        for out, healthy in (('{"healthy": false, "healed": true, "findings": []}', False), ('{"error": {"code": "ERR_IO"}}', None)):
+            done = SimpleNamespace(returncode=1, stdout=out, stderr="")
+            with patch("subprocess.run", return_value=done):
+                if healthy is None:
+                    with self.assertRaises(UreError):
+                        engine.doctor()
+                else:
+                    self.assertEqual(engine.doctor(heal=True)["healthy"], healthy)
+
+    def test_binary_in_current_directory(self) -> None:
+        name = "ure-test.exe" if os.name == "nt" else "ure-test"
+        target = Path(self.tmpdir.name) / name
+        shutil.copy(sys.executable, target)
+        before = os.getcwd()
+        os.chdir(self.tmpdir.name)
+        try:
+            for given in (name, f"./{name}"):
+                found = resolve_binary_path(given)
+                self.assertTrue(os.path.isabs(found) and os.path.samefile(found, target))
+        finally:
+            os.chdir(before)
 
     def test_http_error_code_mapping(self) -> None:
         cases = [

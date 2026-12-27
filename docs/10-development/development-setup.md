@@ -6,7 +6,7 @@ Set up a local engineering environment for developing the Universal Recovery Eng
 
 | Component | Version | Purpose |
 | --- | --- | --- |
-| Go | `1.24+` | Core Zero-CGO binary and Go SDK |
+| Go | `1.26+` | Core Zero-CGO binary and Go SDK |
 | Python | `3.10+` | Python SDK (`sdks/python/`) and E2E verification |
 | Node.js | `20+` | TypeScript / Node.js SDK (`sdks/typescript/`) |
 | PHP | `8.1+` + Composer | PHP SDK (`sdks/php/`) |
@@ -17,7 +17,7 @@ Because URE compiles strictly with `CGO_ENABLED=0`, **no GCC, Clang, MinGW, or M
 ## Cloning & Verifying the Environment
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 go version
@@ -30,7 +30,7 @@ CGO_ENABLED=0 go build -trimpath -o bin/ure ./cmd/ure
 On Windows PowerShell:
 
 ```powershell
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 Set-Location ure
 $env:CGO_ENABLED = "0"
 go vet ./...
@@ -48,7 +48,7 @@ python3 -m unittest discover -s sdks/python/tests -v
 cd sdks/typescript && npm ci && npm run build && npm test && cd ../..
 
 # PHP
-cd sdks/php && composer validate --strict && php -l src/*.php && cd ../..
+cd sdks/php && composer validate --strict && composer install && composer test && cd ../..
 ```
 
 ## Recommended Local Pre-Commit Checks

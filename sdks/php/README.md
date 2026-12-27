@@ -7,11 +7,14 @@ PSR-4 PHP 8.1+ SDK (`Ure\`) for **Universal Recovery Engine (URE)** supporting b
 
 ## Installation
 
+The package is not on Packagist. Clone the URE repository and add it as a Composer path repository:
+
 ```bash
-composer require universal-recovery-engine/sdk
+composer config repositories.ure path /path/to/universal-recovery-engine/sdks/php
+composer require universal-recovery-engine/sdk:@dev
 ```
 
-Or use directly via PSR-4 autoloading mapped to `sdks/php/src/`.
+Or use it directly via PSR-4 autoloading mapped to `sdks/php/src/`.
 
 ## Quick Start
 
@@ -48,5 +51,6 @@ $engine->close();
 ```bash
 cd sdks/php
 find src tests -name '*.php' -exec php -l {} +
-./vendor/bin/phpunit
+composer install
+composer test
 ```

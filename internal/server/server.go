@@ -13,13 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	"github.com/universal-recovery-engine/ure/internal/engine"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/health"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	"github.com/ataliweb/ure/internal/crypto"
+	"github.com/ataliweb/ure/internal/engine"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/health"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/saga"
 )
 
 // Server serves the authenticated URE HTTP REST v1 API.
@@ -63,7 +64,7 @@ func New(eng *engine.Engine, opts Options) *Server {
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      120 * time.Second,
+		WriteTimeout:      time.Hour, // large checkpoints and recoveries answer only when finished
 		IdleTimeout:       60 * time.Second,
 	}
 	return s
@@ -74,7 +75,10 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) ListenAndServe(certFile, keyFile string) error {
-	if certFile != "" && keyFile != "" {
+	if (certFile == "") != (keyFile == "") {
+		return uerr.InvalidInput("TLS needs both a certificate and a key; refusing to fall back to plain HTTP")
+	}
+	if certFile != "" {
 		return s.httpSrv.ListenAndServeTLS(certFile, keyFile)
 	}
 	return s.httpSrv.ListenAndServe()
@@ -159,7 +163,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /v1/checkpoints/{id}/verify", s.handleVerifyCheckpoint)
 	s.mux.HandleFunc("GET /v1/checkpoints/{id}/diff/{target}", s.handleDiffCheckpoint)
 
+	s.mux.HandleFunc("POST /v1/checkpoints/prune", s.handlePrune)
+
 	s.mux.HandleFunc("POST /v1/gc", s.handleGC)
+	s.mux.HandleFunc("POST /v1/doctor", s.handleDoctor)
 	s.mux.HandleFunc("GET /v1/history", s.handleHistory)
 
 	s.mux.HandleFunc("POST /v1/recovery/plan", s.handleRecoveryPlan)
@@ -199,7 +206,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
-	list, err := s.eng.Store.ListResources(r.Context())
+	list, err := s.eng.ListResourcesRedacted(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -218,7 +225,7 @@ func (s *Server) handleAddResource(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, created)
+	writeJSON(w, http.StatusCreated, engine.RedactResource(*created))
 }
 
 func (s *Server) handleDeleteResource(w http.ResponseWriter, r *http.Request) {
@@ -280,9 +287,7 @@ func (s *Server) handleGetCheckpoint(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteCheckpoint(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	err := s.eng.WithWriteLock(func() error {
-		return s.eng.Checkpoints.Delete(r.Context(), id, corrFrom(r), "http")
-	})
+	err := s.eng.DeleteCheckpoint(r.Context(), id, corrFrom(r), "http")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -294,11 +299,14 @@ func (s *Server) handleVerifyCheckpoint(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		PubKeyPath string `json:"pub_key_path"`
 	}
-	_ = decodeJSONOptional(r, &req)
+	if err := decodeJSONOptional(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
 	rep, err := s.eng.VerifyCheckpoint(r.Context(), r.PathValue("id"), req.PubKeyPath)
 	if err != nil {
 		if rep != nil {
-			writeJSON(w, httpStatusFor(err), rep)
+			writeJSON(w, httpStatusFor(err), uerr.WithReport(rep, err))
 			return
 		}
 		writeErr(w, err)
@@ -320,13 +328,43 @@ func (s *Server) handleGC(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DryRun bool `json:"dry_run"`
 	}
-	_ = decodeJSONOptional(r, &req)
-	var rep *checkpoint.GCReport
-	err := s.eng.WithWriteLock(func() error {
-		var gerr error
-		rep, gerr = s.eng.Checkpoints.GC(r.Context(), req.DryRun, corrFrom(r), "http")
-		return gerr
-	})
+	if err := decodeJSONOptional(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	rep, err := s.eng.GC(r.Context(), req.DryRun, corrFrom(r), "http")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handlePrune(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DryRun bool `json:"dry_run"`
+	}
+	if err := decodeJSONOptional(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	rep, err := s.eng.Prune(r.Context(), req.DryRun, corrFrom(r), "http")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Heal bool `json:"heal"`
+	}
+	if err := decodeJSONOptional(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	rep, err := s.eng.Doctor(r.Context(), req.Heal, corrFrom(r), "http")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -390,7 +428,7 @@ func (s *Server) handleRecoveryExecute(w http.ResponseWriter, r *http.Request) {
 		if rep != nil {
 			writeJSON(w, httpStatusFor(err), map[string]any{
 				"report": rep,
-				"error":  map[string]any{"code": uerr.CodeFor(err), "message": err.Error()},
+				"error":  map[string]any{"code": uerr.CodeFor(err), "message": err.Error(), "exit_code": uerr.ExitCodeFor(err)},
 			})
 			return
 		}
@@ -419,7 +457,7 @@ func (s *Server) handleRecoveryRehearsal(w http.ResponseWriter, r *http.Request)
 	})
 	if err != nil {
 		if rep != nil {
-			writeJSON(w, httpStatusFor(err), rep)
+			writeJSON(w, httpStatusFor(err), uerr.WithReport(rep, err))
 			return
 		}
 		writeErr(w, err)
@@ -471,7 +509,7 @@ func (s *Server) handleAddCompensation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	c, err := s.eng.Saga.AddCompensation(r.Context(), r.PathValue("id"), req.Name, req.Kind, req.Target, req.Method, req.Payload)
+	c, err := s.eng.AddCompensation(r.Context(), r.PathValue("id"), req.Name, req.Kind, req.Target, req.Method, req.Payload, corrFrom(r), "http")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -480,7 +518,7 @@ func (s *Server) handleAddCompensation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCommitTransaction(w http.ResponseWriter, r *http.Request) {
-	tx, err := s.eng.Saga.Commit(r.Context(), r.PathValue("id"), corrFrom(r), "http")
+	tx, err := s.eng.CommitTransaction(r.Context(), r.PathValue("id"), corrFrom(r), "http")
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -492,13 +530,20 @@ func (s *Server) handleAbortTransaction(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Approve bool `json:"approve"`
 	}
-	_ = decodeJSONOptional(r, &req)
-	var res any
+	if err := decodeJSONOptional(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	var res *saga.AbortResult
 	err := s.eng.WithWriteLock(func() error {
 		var aerr error
 		res, aerr = s.eng.Saga.Abort(r.Context(), r.PathValue("id"), req.Approve, corrFrom(r), "http")
 		return aerr
 	})
+	if err != nil && res != nil {
+		writeJSON(w, httpStatusFor(err), uerr.WithReport(res, err))
+		return
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -516,12 +561,17 @@ func (s *Server) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
-	var p meta.Policy
-	if err := decodeJSON(r, &p); err != nil {
+	// Start from the current policy: a field the client leaves out must not silently switch off a control.
+	p, err := s.eng.Policy.Get(r.Context())
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	if err := s.eng.Policy.Set(r.Context(), p); err != nil {
+	if err := decodeJSON(r, p); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.eng.SetPolicy(r.Context(), *p, corrFrom(r), "http"); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -545,7 +595,7 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVerifyAudit(w http.ResponseWriter, r *http.Request) {
-	res, err := s.eng.Audit.VerifyChain(r.Context())
+	res, err := s.eng.Audit.VerifyChainFrom(r.Context(), r.URL.Query().Get("expect_head"))
 	if err != nil {
 		if res != nil {
 			writeJSON(w, http.StatusUnprocessableEntity, res)
@@ -559,6 +609,7 @@ func (s *Server) handleVerifyAudit(w http.ResponseWriter, r *http.Request) {
 
 func decodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024))
+	dec.DisallowUnknownFields() // a misspelled dry_run must not turn a preview into the real thing
 	if err := dec.Decode(dst); err != nil {
 		return uerr.InvalidInputf("invalid JSON body: %v", err)
 	}
@@ -570,6 +621,7 @@ func decodeJSONOptional(r *http.Request, dst any) error {
 		return nil
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024))
+	dec.DisallowUnknownFields() // a misspelled dry_run must not turn a preview into the real thing
 	err := dec.Decode(dst)
 	if errors.Is(err, io.EOF) {
 		return nil
@@ -642,6 +694,14 @@ func (l *tokenBucketLimiter) Allow(key string) bool {
 	defer l.mu.Unlock()
 	b, ok := l.buckets[key]
 	if !ok {
+		if len(l.buckets) >= 4096 {
+			// Buckets idle long enough to be full again carry no information.
+			for k, old := range l.buckets {
+				if now.Sub(old.last).Seconds()*l.rate >= l.burst {
+					delete(l.buckets, k)
+				}
+			}
+		}
 		l.buckets[key] = &bucket{tokens: l.burst - 1, last: now}
 		return true
 	}

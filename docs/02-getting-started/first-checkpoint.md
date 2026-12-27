@@ -85,7 +85,7 @@ If a single bit in any chunk or manifest is corrupted, the command exits with co
 
 ## Step 5: Verify the Hash-Chained Audit Ledger
 
-Every checkpoint creation and verification is recorded in the append-only audit chain:
+Every checkpoint creation, tag and deletion is recorded (verifying and rehearsing change nothing and are not) in the append-only audit chain:
 
 ```bash
 ure audit list --limit 10

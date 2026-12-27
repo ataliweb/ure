@@ -10,12 +10,10 @@ Never execute recovery blind. Inspect the exact blast radius first:
 ure recovery plan <checkpoint_id>
 ```
 
-The recovery plan calculates:
-- Files to be restored, overwritten, or deleted relative to current working state.
-- Any conflicts against policy `immutable_globs`.
-- Whether manual approval (`--approve`) or signature verification is required.
-- Required staging disk space under `.ure/staging/<op_id>/`.
-- Whether staging and target share the same filesystem mount (atomic rename vs. journaled copy).
+The recovery plan reports (`--json` for all fields):
+- `diff`: files that would be added, changed or deleted, and which of them match the policy's `immutable_globs`.
+- `policy_allowed`, `policy_reason`, `requires_approval`, `signed`: whether the policy lets this recovery run, and what it still needs.
+- `resources` and `estimated_bytes`: what is restored and how much staging space that takes.
 
 ## Step 2: Run an Isolated Recovery Rehearsal
 
@@ -61,7 +59,7 @@ sequenceDiagram
         URE-->>Op: Exit 0 (recovery report)
     else Health probe fails
         URE->>J: Transition to ROLLING_BACK
-        URE->>T: Revert to pre_recovery_checkpoint_id
+        URE->>T: Put the backed-up files back
         URE->>J: Mark ROLLED_BACK
         URE-->>Op: Exit 6 (ERR_HEALTH_CHECK_FAILED)
     end

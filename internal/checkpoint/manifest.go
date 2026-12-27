@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/resource"
 )
 
 const ManifestSchemaVersion = 1
@@ -86,15 +88,15 @@ func ComputeMerkleRoot(algo string, resources []ResourceManifest) (string, error
 		leaves = append(leaves, rh)
 
 		for _, f := range files {
-			chunkSpec := ""
+			var chunkSpec strings.Builder
 			for i, c := range f.Chunks {
 				if i > 0 {
-					chunkSpec += ","
+					chunkSpec.WriteByte(',')
 				}
-				chunkSpec += fmt.Sprintf("%d:%d:%d:%s", c.Index, c.Offset, c.Size, c.Digest)
+				fmt.Fprintf(&chunkSpec, "%d:%d:%d:%s", c.Index, c.Offset, c.Size, c.Digest)
 			}
 			fileLeaf := fmt.Sprintf("FILE|%s|%s|%d|%d|%t|%s|%s|%s",
-				r.ID, f.RelPath, f.Size, f.Mode, f.IsSymlink, f.SymlinkTarget, f.ContentDigest, chunkSpec)
+				r.ID, f.RelPath, f.Size, f.Mode, f.IsSymlink, f.SymlinkTarget, f.ContentDigest, chunkSpec.String())
 			fh, err := crypto.DigestBytes(algo, []byte(fileLeaf))
 			if err != nil {
 				return "", err
@@ -159,6 +161,12 @@ func ReadManifest(path string) (*Manifest, []byte, error) {
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, nil, uerr.Integrity("corrupt manifest JSON at "+path, err)
+	}
+	// These IDs become directory names in staging and rehearsal sandboxes.
+	for _, r := range m.Resources {
+		if !resource.ValidResourceID(r.ID) {
+			return nil, nil, uerr.Integrity(fmt.Sprintf("manifest %s contains the invalid resource id %q", path, r.ID), nil)
+		}
 	}
 	return &m, raw, nil
 }

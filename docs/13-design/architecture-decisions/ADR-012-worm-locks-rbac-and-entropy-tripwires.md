@@ -16,7 +16,7 @@ Listing ransomware in a threat model without concrete local immutability, blast-
 
 Embed **deterministic, zero-LLM-dependency defense-in-depth controls** directly inside URE Core:
 
-1. **Per-Checkpoint Local WORM Retention Locks (`--worm-hours <int>`)**: Blocks `checkpoint delete` and HTTP `DELETE /v1/checkpoints/{id}` until `worm_until` expires, returning exit code `5` (`ERR_WORM_LOCKED`). `ure gc` unconditionally preserves referenced chunks.
+1. **Per-Checkpoint Local WORM Retention Locks (`--worm-hours <int>`)**: Blocks `checkpoint delete` and HTTP `DELETE /v1/checkpoints/{id}` until `worm_retain_until` expires, returning exit code `5` (`ERR_WORM_LOCKED`). `ure gc` unconditionally preserves referenced chunks.
 2. **Policy-as-Code Controls (`ure policy set` / `PUT /v1/policy`)**:
    - `--require-approval=true`: Demands explicit `--approve` / `"approve": true` for recovery execution and `tx abort`.
    - `--max-recoveries-per-hour <n>`: Blocks runaway rollback loops.
@@ -26,7 +26,7 @@ Embed **deterministic, zero-LLM-dependency defense-in-depth controls** directly 
    - `--max-entropy-delta <float>`: Flags anomalous Shannon entropy jumps (`ΔH`) and freezes destructive retention pruning.
 3. **Agent Guardrail Wrapper (`ure agent guard`)**: Captures baseline checkpoint before executing `<cmd> [args...]`, computes blast radius (`--deny-glob`, `--max-deleted`, `--max-entropy-delta`), auto-reverts violations when `--auto-revert=true`, audits the breach, and exits `5` (`ERR_POLICY`).
 4. **Off-Host S3 Object Lock Architecture**: Explicitly pair local controls with off-host replication of encrypted CAS chunks to S3-compatible buckets using **Object Lock (`COMPLIANCE` mode)** to defend against OS `root`/`SYSTEM` compromise.
-5. **Hash-Chained Audit Ledger (`audit_log`)**: Records policy mutations, WORM blocks, agent breaches, and recovery executions in a tamper-evident SHA-256 chain (`ure audit verify`).
+5. **Hash-Chained Audit Ledger (`audit`)**: Records policy mutations, WORM blocks, agent breaches, and recovery executions in a tamper-evident SHA-256 chain (`ure audit verify`).
 
 ## Alternatives Considered
 
@@ -41,4 +41,4 @@ Embed **deterministic, zero-LLM-dependency defense-in-depth controls** directly 
 
 ### Negative
 - Legitimate high-entropy asset workflows (bulk compressed archives/ML weights) require thoughtful `--exclude` rules and tuned `--max-entropy-delta` thresholds to avoid false positives.
-- Local WORM locks prevent even legitimate operators from reclaiming locked disk space early until `worm_until` expires.
+- Local WORM locks prevent even legitimate operators from reclaiming locked disk space early until `worm_retain_until` expires.

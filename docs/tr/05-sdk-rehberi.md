@@ -10,22 +10,29 @@ Tüm resmi URE SDK'ları aynı **URE v1** sözleşmesini, aynı yöntem semanti�
 
 | İşlem | Python (`sdks/python/`) | TypeScript (`sdks/typescript/`) | PHP (`sdks/php/`) | Go (`pkg/uresdk/`) |
 |---|---|---|---|---|
-| Başlatma | `initialize()` | `initialize()` | `initialize()` | `Initialize(ctx)` |
+| Başlatma | `initialize()` | `initialize()` | `initialize()` | `uresdk.InitLocal(ctx, ...)` / `OpenLocal` |
 | Kaynak ekle | `register_resource(...)` | `registerResource(...)` | `registerResource(...)` | `RegisterResource(ctx, ...)` |
 | Kaynak sil | `unregister_resource(id)` | `unregisterResource(id)` | `unregisterResource($id)` | `UnregisterResource(ctx, id)` |
 | Kaynak listele | `list_resources()` | `listResources()` | `listResources()` | `ListResources(ctx)` |
-| Checkpoint al | `checkpoint(...)` | `checkpoint(...)` | `checkpoint(...)` | `Checkpoint(ctx, ...)` |
+| Checkpoint al | `checkpoint(...)` | `checkpoint(...)` | `checkpoint(...)` | `CreateCheckpoint(ctx, ...)` |
 | Listele | `list_checkpoints()` | `listCheckpoints()` | `listCheckpoints()` | `ListCheckpoints(ctx)` |
-| İncele | `inspect(id)` | `inspect(id)` | `inspect($id)` | `Inspect(ctx, id)` |
+| İncele | `inspect(id)` | `inspect(id)` | `inspect($id)` | `InspectCheckpoint(ctx, id)` |
 | Fark al | `diff(base_id, target_id)` | `diff(baseId, targetId)` | `diff($baseId, $targetId)` | `Diff(ctx, base, target)` |
-| Doğrula | `verify(id)` | `verify(id)` | `verify($id)` | `Verify(ctx, id)` |
+| Doğrula | `verify(id)` | `verify(id)` | `verify($id)` | `Verify(ctx, id, pubKeyPath)` |
 | Planla | `plan_recovery(id)` | `planRecovery(id)` | `planRecovery($id)` | `PlanRecovery(ctx, id)` |
 | Kurtar | `recover(id, ...)` | `recover(id, ...)` | `recover($id, ...)` | `Recover(ctx, ...)` |
-| Prova | `rehearsal(id, ...)` | `rehearsal(id, ...)` | `rehearsal($id, ...)` | `Rehearsal(ctx, ...)` |
+| Prova | `rehearsal(id, ...)` | `rehearsal(id, ...)` | `rehearsal($id, ...)` | `Rehearse(ctx, RehearseRequest{...})` |
 | Saga başlat | `begin_transaction(...)` | `beginTransaction(...)` | `beginTransaction(...)` | `BeginTransaction(ctx, ...)` |
-| Sağlık kontrolü | `health_check()` | `healthCheck()` | `healthCheck()` | `HealthCheck(ctx)` |
+| Sağlık kontrolü | `health_check()` | `healthCheck()` | `healthCheck()` | `Status(ctx)` |
 | Denetim doğrula | `verify_audit()` | `verifyAudit()` | `verifyAudit()` | `VerifyAudit(ctx)` |
 | Kapat | `close()` / `with` | `close()` | `close()` | `Close()` |
+
+**Bilinmesi gerekenler:**
+- Her denemede yeni bir idempotency anahtarı kullanın; bitmiş bir işlemin anahtarı reddedilir.
+- `prune()` kuru çalıştırma istemezseniz **siler**.
+- `doctor()` sağlıksız durumda da raporu döndürür; `healthy` alanına bakın.
+- Politika ayarlarken verilmeyen veya null alanlar değişmez; boş liste `immutable_globs` değerini temizler.
+- SDK'lar çağrıyı kendiliğinden kesmez; yalnızca PHP, HTTP üzerinde 3600 saniye sonra keser.
 
 ### Taşıma Modları (*Dual Transport*)
 
@@ -53,6 +60,7 @@ pip install -e ./sdks/python
 
 ```python
 import asyncio
+import uuid
 from ure import AsyncRecoveryEngine, UreIntegrityError, UrePolicyError
 
 
@@ -75,7 +83,7 @@ async def run_safe_upgrade() -> None:
         # atomik kurtarma ve kayıtlı telafileri ters sırada çalıştırır.
         async with engine.transaction(
             label="before-v2-upgrade",
-            idempotency_key="upgrade-v2-001",
+            idempotency_key=f"upgrade-v2-{uuid.uuid4()}",
         ) as tx:
             await tx.add_compensation(
                 name="webhook-iptal",
@@ -106,7 +114,7 @@ if __name__ == "__main__":
 ### Senkron Kullanım (`with RecoveryEngine(...)`)
 
 ```python
-from ure import RecoveryEngine
+from ure import HealthCheck, RecoveryEngine
 
 with RecoveryEngine(storage="./.ure") as engine:
     engine.initialize()
@@ -115,8 +123,8 @@ with RecoveryEngine(storage="./.ure") as engine:
     cp = engine.checkpoint(label="gunluk-yedek", tags={"env": "prod"})
     print("Checkpoint:", cp.id)
 
-    rehearsal = engine.rehearsal(cp.id, health_sqlite="./data/orders.db")
-    print(f"Prova geçerli mi: {rehearsal.valid}, RTO: {rehearsal.rto_ms} ms")
+    rehearsal = engine.rehearsal(cp.id, health_checks=[HealthCheck("sqlite", "./data/orders.db")])
+    print(f"Prova geçerli mi: {rehearsal.passed}, RTO: {rehearsal.rto_ms} ms")
 
     audit = engine.verify_audit()
     assert audit.valid, "Denetim zinciri bozulmuş!"
@@ -129,7 +137,7 @@ import os
 from ure import RecoveryEngine
 
 with RecoveryEngine(
-    base_url="http://127.0.0.1:8420",
+    endpoint="http://127.0.0.1:8420",
     api_token=os.environ["URE_API_TOKEN"],
 ) as engine:
     assert engine.health_check()["ok"] is True
@@ -154,31 +162,27 @@ npm run build
 ### Temel Kullanım ve Saga İşlemi
 
 ```typescript
-import { RecoveryEngine, TransactionScope } from "@universal-recovery-engine/sdk";
+import { RecoveryEngine } from "@universal-recovery-engine/sdk";
 
 async function safeDeploy(): Promise<void> {
   const engine = new RecoveryEngine({
     storage: "./.ure",
     // HTTP modu için opsiyonel:
-    // baseUrl: "http://127.0.0.1:8420",
+    // endpoint: "http://127.0.0.1:8420",
     // apiToken: process.env.URE_API_TOKEN,
   });
 
   try {
     await engine.initialize();
     await engine.registerResource({
-      resourceId: "app-config",
+      id: "app-config",
       kind: "directory",
       path: "./config",
       exclude: ["*.tmp"],
     });
 
-    const tx = new TransactionScope(engine, {
-      label: "release-2-4-0",
-      idempotencyKey: "rel-240",
-    });
-
-    await tx.run(async (scope) => {
+    // Fonksiyon hatasız biterse commit, istisna fırlatırsa otomatik geri alma
+    await engine.withTransaction("release-2-4-0", async (scope) => {
       await scope.addCompensation({
         name: "cdn-cache-geri-al",
         kind: "http",
@@ -188,14 +192,14 @@ async function safeDeploy(): Promise<void> {
       });
 
       const diff = await engine.diff(scope.checkpointId, "working");
-      console.log("Değişen dosya sayısı:", diff.changes.length);
+      console.log("Değişen dosya sayısı:", diff.added.length + diff.modified.length + diff.deleted.length);
 
       // Kurtarma provasını çalıştır
       const rehearsal = await engine.rehearsal(scope.checkpointId);
-      if (!rehearsal.valid) {
+      if (!rehearsal.passed) {
         throw new Error("Kurtarma provası başarısız, işlem geri alınıyor");
       }
-    });
+    }, { idempotencyKey: `rel-240-${Date.now()}` });
   } finally {
     await engine.close();
   }
@@ -207,23 +211,24 @@ void safeDeploy();
 ### `AgentSandbox` ile Otonom İşlem Güvenliği
 
 ```typescript
-import { AgentSandbox, RecoveryEngine } from "@universal-recovery-engine/sdk";
+import { AgentSandbox, RecoveryEngine, UrePolicyError } from "@universal-recovery-engine/sdk";
 
 async function runAgentSafely(): Promise<void> {
   const engine = new RecoveryEngine({ storage: "./.ure" });
   const sandbox = new AgentSandbox(engine, {
-    label: "refactor-task-42",
     denyGlobs: [".env*", "secrets/**"],
     maxDeleted: 5,
     maxEntropyDelta: 1.2,
-    autoRevert: true,
   });
 
   try {
-    const result = await sandbox.execute(async () => {
+    await sandbox.run("refactor-task-42", async () => {
       // Ajan mutasyonunu burada gerçekleştirin
     });
-    console.log("İzinli mi:", result.allowed, "Geri alındı mı:", result.reverted);
+  } catch (err) {
+    // İhlalde çalışma alanı geri alınır ve UrePolicyError fırlatılır
+    if (err instanceof UrePolicyError) console.error("Geri alındı:", err.message);
+    else throw err;
   } finally {
     await engine.close();
   }
@@ -253,27 +258,27 @@ composer install
 declare(strict_types=1);
 
 use Ure\RecoveryEngine;
-use Ure\Exceptions\UrePolicyException;
-use Ure\Exceptions\UreHealthCheckException;
+use Ure\Exception\PolicyException;
+use Ure\Exception\HealthCheckException;
 
 $engine = new RecoveryEngine(
     storage: './.ure',
     // HTTP modu için opsiyonel:
-    // baseUrl: 'http://127.0.0.1:8420',
+    // endpoint: 'http://127.0.0.1:8420',
     // apiToken: getenv('URE_API_TOKEN') ?: null,
 );
 
 try {
     $engine->initialize();
     $engine->registerResource(
-        resourceId: 'app-config',
+        id: 'app-config',
         kind: 'directory',
         path: './config',
     );
 
     $tx = $engine->beginTransaction(
         label: 'fiyatlandirma-gecisi',
-        idempotencyKey: 'price-mig-2026-12',
+        idempotencyKey: 'price-mig-' . date('YmdHis'),
     );
 
     $tx->addCompensation(
@@ -284,7 +289,7 @@ try {
 
     try {
         // Riskli PHP geçiş mantığı burada çalışır
-        $verify = $engine->verify($tx->checkpointId());
+        $verify = $engine->verify($tx->checkpointId);
         if (!$verify['valid']) {
             throw new \RuntimeException('Manifest doğrulaması başarısız');
         }
@@ -293,9 +298,9 @@ try {
         $tx->abort(approve: true);
         throw $e;
     }
-} catch (UrePolicyException $e) {
+} catch (PolicyException $e) {
     error_log('Politika engeli (exit 5): ' . $e->getMessage());
-} catch (UreHealthCheckException $e) {
+} catch (HealthCheckException $e) {
     error_log('Sağlık kontrolü düştü, otomatik geri dönüldü (exit 6): ' . $e->getMessage());
 } finally {
     $engine->close();
@@ -316,48 +321,34 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/universal-recovery-engine/ure/pkg/uresdk"
+	"github.com/ataliweb/ure/pkg/uresdk"
 )
 
 func main() {
 	ctx := context.Background()
 
-	client, err := uresdk.New(uresdk.Config{
-		Storage: "./.ure",
-		// Uzak HTTP modu için:
-		// BaseURL:  "http://127.0.0.1:8420",
-		// APIToken: os.Getenv("URE_API_TOKEN"),
-	})
+	// Var olan çalışma alanı için: uresdk.OpenLocal(ctx, "./.ure")
+	// Uzak servis için: uresdk.NewHTTPClient("http://127.0.0.1:8420", token)
+	client, err := uresdk.InitLocal(ctx, uresdk.InitOptions{StorageDir: "./.ure"})
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer client.Close()
 
-	if err := client.Initialize(ctx); err != nil {
+	if _, err := client.RegisterResource(ctx, uresdk.Resource{ID: "app-config", Kind: "directory", Path: "./config"}); err != nil {
 		log.Fatal(err)
 	}
 
-	if err := client.RegisterResource(ctx, uresdk.ResourceInput{
-		ID:   "app-config",
-		Kind: "directory",
-		Path: "./config",
-	}); err != nil {
-		log.Fatal(err)
-	}
-
-	cp, err := client.Checkpoint(ctx, uresdk.CheckpointOptions{
-		Label: "go-servis-gecisi",
-		Tags:  map[string]string{"env": "prod"},
-	})
+	chk, err := client.CreateCheckpoint(ctx, uresdk.CheckpointRequest{Label: "go-servis-gecisi"})
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	rep, err := client.Rehearsal(ctx, cp.ID, uresdk.RehearsalOptions{})
+	rep, err := client.Rehearse(ctx, uresdk.RehearseRequest{CheckpointID: chk.ID})
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("Checkpoint: %s | Prova geçerli: %v | RTO: %d ms\n", cp.ID, rep.Valid, rep.RTOMs)
+	fmt.Printf("Checkpoint: %s | Prova geçti: %v | RTO: %d ms\n", chk.ID, rep.Passed, rep.MeasuredRTOMS)
 }
 ```
 
@@ -370,12 +361,15 @@ Tüm SDK'lar CLI çıkış kodlarını ve HTTP hata yanıtlarını aynı kavrams
 | Exit Kodu | URE Hata Kodu | Python | TypeScript | PHP |
 |---|---|---|---|---|
 | `1` | `ERR_INTERNAL` / `ERR_IO` | `UreError` | `UreError` | `UreException` |
-| `2` | `ERR_INVALID_INPUT` / `ERR_CONFIG` | `UreConfigError` | `UreValidationError` | `UreValidationException` |
-| `3` | `ERR_NOT_FOUND` | `UreNotFoundError` | `UreNotFoundError` | `UreNotFoundException` |
-| `4` | `ERR_INTEGRITY` / `ERR_SIGNATURE` / `ERR_CRYPTO` | `UreIntegrityError` | `UreIntegrityError` | `UreIntegrityException` |
-| `5` | `ERR_POLICY` / `ERR_APPROVAL_REQUIRED` / `ERR_WORM_LOCKED` | `UrePolicyError` | `UrePolicyError` | `UrePolicyException` |
-| `6` | `ERR_HEALTH_CHECK_FAILED` | `UreHealthCheckError` | `UreHealthCheckError` | `UreHealthCheckException` |
-| `7` | `ERR_LOCKED` | `UreLockedError` | `UreLockedError` | `UreLockedException` |
+| `2` | `ERR_INVALID_INPUT` / `ERR_CONFIG` | `UreValidationError` | `UreValidationError` | `ValidationException` |
+| `3` | `ERR_NOT_FOUND` | `UreNotFoundError` | `UreNotFoundError` | `NotFoundException` |
+| `4` | `ERR_INTEGRITY` / `ERR_SIGNATURE` / `ERR_CRYPTO` | `UreIntegrityError` | `UreIntegrityError` | `IntegrityException` |
+| `5` | `ERR_POLICY` / `ERR_APPROVAL_REQUIRED` / `ERR_WORM_LOCKED` | `UrePolicyError` | `UrePolicyError` | `PolicyException` |
+| `6` | `ERR_HEALTH_CHECK_FAILED` | `UreHealthCheckError` | `UreHealthCheckError` | `HealthCheckException` |
+| `7` | `ERR_LOCKED` | `UreLockError` | `UreLockError` | `LockException` |
+
+> [!WARNING]
+> Otomatik geri alma da başarısız olursa değişiklikleriniz yerinde kalır. Python özgün istisnaya not ekler ve `tx.abort_error` alanını doldurur; TypeScript ve PHP "could not be rolled back" hatası fırlatır (özgün hata: `cause` / `getPrevious()`). `ure tx abort <tx-id> --approve` ile yeniden deneyin; tamamlanan telafiler tekrarlanmaz.
 
 > [!TIP]
 > SDK istemcinizi her zaman `with` / `async with` (Python), `try { ... } finally { await engine.close(); }` (TypeScript / PHP) veya `defer client.Close()` (Go) ile kapatın. Bu alışkanlık açık dosya tanıtıcılarının ve HTTP bağlantılarının sızmasını önler.

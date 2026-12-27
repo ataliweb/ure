@@ -24,14 +24,14 @@ This runbook handles worst-case failure scenarios: **complete host loss**, **cor
 ## Scenario 2: Complete Host Loss (Bare-Metal / Cloud VM Rebuild)
 
 **Prerequisites retrieved from separate secure locations**:
-- Off-host S3/MinIO read credentials (for encrypted `objects/`, `manifests/`, and `audit/`).
+- Off-host copies of `config.json`, `metadata.db`, `manifests/` and `objects/` (or the bucket holding the objects). All four are needed; `metadata.db` cannot be rebuilt.
 - External KEK (`URE_PASSPHRASE` or `URE_MASTER_KEY_FILE`) from your secret vault / offline escrow.
 - Trusted Ed25519 public key (`ed25519.pub`).
 
 **Steps**:
 1. Provision a clean, hardened host matching target OS/architecture.
-2. Install verified `ure` binary (`sha256sum -c checksums.txt`).
-3. Download `config.json`, `manifests/`, `objects/`, and recent `metadata.db` snapshot (if present) into `/var/lib/ure/workspace`.
+2. Install verified `ure` binary (`sha256sum -c SHA256SUMS.txt`).
+3. Copy `config.json`, `metadata.db`, `manifests/` and `objects/` into `/var/lib/ure/workspace`.
 4. Inject `URE_PASSPHRASE` / `URE_MASTER_KEY_FILE` into environment.
 5. Verify the target checkpoint end-to-end:
    ```bash
@@ -39,11 +39,11 @@ This runbook handles worst-case failure scenarios: **complete host loss**, **cor
    ```
 6. Rehearse restoration in an isolated sandbox first:
    ```bash
-   ure --storage /var/lib/ure/workspace recovery rehearsal <checkpoint_id> --keep-sandbox
+   ure --storage /var/lib/ure/workspace recovery rehearsal <checkpoint_id> --keep-sandbox --pub-key /etc/ure/ed25519.pub
    ```
-7. Inspect restored files in the sandbox path; then execute recovery into target registered paths:
+7. Inspect restored files in the sandbox path; then execute recovery. Files go to the **registered** paths: if they differ on the new host, register each resource again with the same `--id` and `--kind` and the new `--path` first.
    ```bash
-   ure --storage /var/lib/ure/workspace recovery execute <checkpoint_id> --approve
+   ure --storage /var/lib/ure/workspace recovery execute <checkpoint_id> --approve --pub-key /etc/ure/ed25519.pub
    ```
 8. Verify application services, run health probes, confirm `ure audit verify`, and cut over traffic/DNS.
 
@@ -59,7 +59,7 @@ If a health-probe rollback encounters a secondary failure (e.g., disk full or lo
 1. **Quarantine** the host—do not run recovery on the compromised OS kernel.
 2. Use a clean rebuild host (Scenario 2) pulling from **S3 Object Lock (`COMPLIANCE`)**.
 3. Rotate **every** credential formerly accessible on the compromised host (`URE_API_TOKEN`, DB passwords, TLS private keys, S3 IAM keys, and `ed25519.key` if present on host).
-4. Compare the last off-host exported `audit.jsonl` head hash against the compromised host's ledger for forensic timeline reconstruction.
+4. Compare the last off-host exported `audit.jsonl` head hash against the compromised host's ledger: `ure audit verify --expect-head <hash>` fails if entries were cut off or rewritten.
 
 ## Post-Incident Review Template
 

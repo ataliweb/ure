@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/crypto/blake2b"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 const (

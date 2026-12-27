@@ -86,6 +86,7 @@ const HTTP_STATUS_MAP: Record<number, UreErrorConstructor> = {
   404: UreNotFoundError,
   409: UreLockError,
   422: UreIntegrityError,
+  423: UreLockError,
   428: UrePolicyError,
   429: UrePolicyError,
   502: UreHealthCheckError,
@@ -129,17 +130,17 @@ export function errorForHttpResponse(
       if (typeof e["message"] === "string" && e["message"]) message = e["message"];
       if (e["code"] !== undefined) code = String(e["code"]);
       if (typeof e["exit_code"] === "number") exitCode = e["exit_code"];
-      details = e["details"];
+      details = e["details"] ?? rec;
     } else if (typeof err === "string") {
       message = err;
       if (rec["code"] !== undefined) code = String(rec["code"]);
       if (typeof rec["exit_code"] === "number") exitCode = rec["exit_code"];
       details = rec["details"];
     } else {
-      if (typeof rec["message"] === "string" && rec["message"]) message = rec["message"];
+      message = String(rec["message"] || rec["failure_desc"] || message);
       if (rec["code"] !== undefined) code = String(rec["code"]);
       if (typeof rec["exit_code"] === "number") exitCode = rec["exit_code"];
-      details = rec["details"];
+      details = rec["details"] ?? rec;
     }
   }
 

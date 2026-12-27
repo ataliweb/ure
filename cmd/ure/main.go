@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -15,17 +16,19 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/agent"
-	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/config"
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	"github.com/universal-recovery-engine/ure/internal/engine"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/health"
-	"github.com/universal-recovery-engine/ure/internal/mcp"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/recovery"
-	"github.com/universal-recovery-engine/ure/internal/server"
+	"github.com/ataliweb/ure/internal/agent"
+	"github.com/ataliweb/ure/internal/checkpoint"
+	"github.com/ataliweb/ure/internal/config"
+	"github.com/ataliweb/ure/internal/crypto"
+	"github.com/ataliweb/ure/internal/engine"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/health"
+	"github.com/ataliweb/ure/internal/mcp"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/recovery"
+	"github.com/ataliweb/ure/internal/saga"
+	"github.com/ataliweb/ure/internal/server"
+	"github.com/ataliweb/ure/internal/version"
 )
 
 type globalOpts struct {
@@ -88,14 +91,16 @@ func run(rawArgs []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch cmd {
 	case "version", "--version":
 		info := map[string]string{
-			"version":          config.Version,
+			"version":          version.Version,
+			"commit":           version.Commit,
+			"build_date":       version.BuildDate,
 			"protocol_version": "v1",
 			"engine":           "go-static-zero-cgo",
 		}
 		if g.jsonOut {
 			return emitJSON(stdout, info)
 		}
-		fmt.Fprintf(stdout, "ure %s (protocol v1, zero-CGO static engine)\n", config.Version)
+		fmt.Fprintf(stdout, "ure %s (protocol v1, zero-CGO static engine)\n", version.Version)
 		return uerr.ExitOK
 
 	case "help", "--help", "-h":
@@ -196,19 +201,37 @@ func newFlagSet(name string) *flag.FlagSet {
 }
 
 func openEngine(ctx context.Context, g globalOpts) (*engine.Engine, error) {
-	return engine.Open(ctx, g.storage)
+	eng, err := engine.Open(ctx, g.storage)
+	if err == nil && !eng.Cipher.Enabled() && eng.Cipher.HasKey() && !g.quiet {
+		fmt.Fprintf(os.Stderr, "warning: an encryption key is set, but workspace %s stores its data unencrypted (cipher=none)\n", eng.Layout.Root)
+	}
+	return eng, err
+}
+
+// autoInitCipher encrypts the new workspace whenever a key was supplied: someone who sets one
+// expects it to be used.
+func autoInitCipher() string {
+	for _, name := range []string{"URE_PASSPHRASE", "URE_MASTER_KEY", "URE_MASTER_KEY_FILE"} {
+		if os.Getenv(name) != "" {
+			return crypto.CipherAES256GCM
+		}
+	}
+	return crypto.CipherNone
 }
 
 func cmdInit(ctx context.Context, g globalOpts, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("init")
-	hashAlgo := fs.String("hash", "sha256", "hash algorithm (sha256|blake2b-256)")
-	cipher := fs.String("cipher", "none", "AEAD cipher (none|aes-256-gcm|xchacha20-poly1305)")
-	comp := fs.String("compression", "zstd", "chunk compression (zstd|none)")
+	hashAlgo := fs.String("hash", "", "hash algorithm (sha256|blake2b-256); default sha256")
+	cipher := fs.String("cipher", "", "AEAD cipher (none|aes-256-gcm|xchacha20-poly1305); default aes-256-gcm when a key is set, else none")
+	comp := fs.String("compression", "", "chunk compression (zstd|none); default zstd")
 	retain := fs.Int("retain-count", 10, "default retain count")
 	symPol := fs.String("symlink-policy", config.SymlinkDeny, "symlink policy (deny|preserve)")
 	pgDSN := fs.String("postgres-dsn", "", "optional PostgreSQL metadata DSN")
 	if err := fs.Parse(reorderFlags(args, nil)); err != nil {
 		return emitErr(g, stdout, stderr, uerr.InvalidInput(err.Error()))
+	}
+	if _, serr := os.Stat(config.NewLayout(g.storage).ConfigPath()); *cipher == "" && os.IsNotExist(serr) {
+		*cipher = autoInitCipher()
 	}
 	eng, err := engine.Init(ctx, engine.InitOptions{
 		StorageDir:    g.storage,
@@ -319,7 +342,7 @@ func cmdResource(ctx context.Context, g globalOpts, args []string, stdout, stder
 			return emitErr(g, stdout, stderr, err)
 		}
 		if g.jsonOut {
-			return emitJSON(stdout, res)
+			return emitJSON(stdout, engine.RedactResource(*res))
 		}
 		fmt.Fprintf(stdout, "Registered resource %s (%s) -> %s\n", res.ID, res.Kind, res.Path)
 		return uerr.ExitOK
@@ -338,7 +361,7 @@ func cmdResource(ctx context.Context, g globalOpts, args []string, stdout, stder
 		return uerr.ExitOK
 
 	case "list":
-		list, err := eng.Store.ListResources(ctx)
+		list, err := eng.ListResourcesRedacted(ctx)
 		if err != nil {
 			return emitErr(g, stdout, stderr, err)
 		}
@@ -360,7 +383,7 @@ func cmdResource(ctx context.Context, g globalOpts, args []string, stdout, stder
 
 func cmdCheckpoint(ctx context.Context, g globalOpts, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return emitErr(g, stdout, stderr, uerr.InvalidInput("checkpoint subcommand required (create|list|inspect|diff|verify|tag|delete)"))
+		return emitErr(g, stdout, stderr, uerr.InvalidInput("checkpoint subcommand required (create|list|inspect|diff|verify|tag|prune|delete)"))
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -377,7 +400,8 @@ func cmdCheckpoint(ctx context.Context, g globalOpts, args []string, stdout, std
 		parent := fs.String("parent", "", "parent checkpoint id for incremental capture")
 		signKey := fs.String("sign-key", "", "Ed25519 private key path to sign manifest")
 		wormHours := fs.Int("worm-hours", 0, "WORM retention lock hours")
-		var tagsRaw stringSlice
+		var tagsRaw, resourceIDs stringSlice
+		fs.Var(&resourceIDs, "resource", "capture only this resource id (repeatable)")
 		fs.Var(&tagsRaw, "tag", "tag k=v (repeatable)")
 		if err := fs.Parse(reorderFlags(rest, nil)); err != nil {
 			return emitErr(g, stdout, stderr, uerr.InvalidInput(err.Error()))
@@ -392,6 +416,7 @@ func cmdCheckpoint(ctx context.Context, g globalOpts, args []string, stdout, std
 			ParentID:    *parent,
 			SignKeyPath: *signKey,
 			WormHours:   *wormHours,
+			ResourceIDs: resourceIDs,
 			Actor:       "cli",
 		})
 		if err != nil {
@@ -476,15 +501,15 @@ func cmdCheckpoint(ctx context.Context, g globalOpts, args []string, stdout, std
 			return emitErr(g, stdout, stderr, uerr.InvalidInput("checkpoint verify requires <id>"))
 		}
 		rep, err := eng.VerifyCheckpoint(ctx, fs.Arg(0), *pubKey)
-		if g.jsonOut {
-			_ = emitJSON(stdout, rep)
-			if err != nil {
+		if err != nil {
+			if g.jsonOut && rep != nil {
+				_ = emitJSON(stdout, uerr.WithReport(rep, err))
 				return uerr.ExitCodeFor(err)
 			}
-			return uerr.ExitOK
-		}
-		if err != nil {
 			return emitErr(g, stdout, stderr, err)
+		}
+		if g.jsonOut {
+			return emitJSON(stdout, rep)
 		}
 		fmt.Fprintf(stdout, "Verified %s: valid=true merkle=%t files=%d chunks=%d\n",
 			rep.CheckpointID, rep.MerkleValid, rep.VerifiedFiles, rep.VerifiedChunks)
@@ -511,6 +536,37 @@ func cmdCheckpoint(ctx context.Context, g globalOpts, args []string, stdout, std
 			return emitJSON(stdout, rec)
 		}
 		fmt.Fprintf(stdout, "Updated tags for %s\n", rec.ID)
+		return uerr.ExitOK
+
+	case "prune":
+		fs := newFlagSet("checkpoint prune")
+		dryRun := fs.Bool("dry-run", false, "list what the retention policy would delete")
+		yes := fs.Bool("yes", false, "confirm deletion")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"dry-run": true, "yes": true})); err != nil {
+			return emitErr(g, stdout, stderr, uerr.InvalidInput(err.Error()))
+		}
+		if !*yes && !*dryRun {
+			return emitErr(g, stdout, stderr, uerr.InvalidInput("checkpoint prune requires --yes (or --dry-run to preview)"))
+		}
+		var rep *checkpoint.PruneReport
+		err := eng.WithWriteLock(func() error {
+			var perr error
+			rep, perr = eng.Checkpoints.Prune(ctx, *dryRun, "", "cli")
+			return perr
+		})
+		if err != nil {
+			return emitErr(g, stdout, stderr, err)
+		}
+		if g.jsonOut {
+			return emitJSON(stdout, rep)
+		}
+		fmt.Fprintf(stdout, "Prune (dry_run=%t): pruned=%d kept=%d protected=%d\n", rep.DryRun, len(rep.Pruned), rep.Kept, len(rep.Protected))
+		for _, id := range rep.Pruned {
+			fmt.Fprintf(stdout, "  D %s\n", id)
+		}
+		for id, why := range rep.Protected {
+			fmt.Fprintf(stdout, "  K %s (%s)\n", id, why)
+		}
 		return uerr.ExitOK
 
 	case "delete":
@@ -675,6 +731,7 @@ func cmdRecovery(ctx context.Context, g globalOpts, args []string, stdout, stder
 	case "rehearsal":
 		fs := newFlagSet("recovery rehearsal")
 		keep := fs.Bool("keep-sandbox", false, "retain temporary sandbox directory")
+		pubKey := fs.String("pub-key", "", "Ed25519 public key that must have signed the checkpoint")
 		var hHTTP, hSQLite stringSlice
 		fs.Var(&hHTTP, "health-http", "HTTP health probe URL (repeatable)")
 		fs.Var(&hSQLite, "health-sqlite", "SQLite integrity probe path (repeatable)")
@@ -689,16 +746,17 @@ func cmdRecovery(ctx context.Context, g globalOpts, args []string, stdout, stder
 			CheckpointID: fs.Arg(0),
 			KeepSandbox:  *keep,
 			HealthProbes: probes,
+			PubKeyPath:   *pubKey,
 		})
-		if g.jsonOut {
-			_ = emitJSON(stdout, rep)
-			if err != nil {
+		if err != nil {
+			if g.jsonOut && rep != nil {
+				_ = emitJSON(stdout, uerr.WithReport(rep, err))
 				return uerr.ExitCodeFor(err)
 			}
-			return uerr.ExitOK
-		}
-		if err != nil {
 			return emitErr(g, stdout, stderr, err)
+		}
+		if g.jsonOut {
+			return emitJSON(stdout, rep)
 		}
 		fmt.Fprintf(stdout, "Rehearsal PASSED for %s: files=%d sqlite=%d bytes=%d rto=%dms throughput=%.2fMB/s cert=%s\n",
 			rep.CheckpointID, rep.VerifiedFiles, rep.SQLiteChecks, rep.TotalBytes, rep.MeasuredRTOMS, rep.ThroughputMBPS, rep.CertificateHash)
@@ -757,7 +815,7 @@ func cmdTx(ctx context.Context, g globalOpts, args []string, stdout, stderr io.W
 		if fs.NArg() < 1 {
 			return emitErr(g, stdout, stderr, uerr.InvalidInput("tx compensate requires <tx-id>"))
 		}
-		c, err := eng.Saga.AddCompensation(ctx, fs.Arg(0), *name, *kind, *target, *method, *payload)
+		c, err := eng.AddCompensation(ctx, fs.Arg(0), *name, *kind, *target, *method, *payload, "", "cli")
 		if err != nil {
 			return emitErr(g, stdout, stderr, err)
 		}
@@ -771,7 +829,7 @@ func cmdTx(ctx context.Context, g globalOpts, args []string, stdout, stderr io.W
 		if len(rest) < 1 {
 			return emitErr(g, stdout, stderr, uerr.InvalidInput("tx commit requires <tx-id>"))
 		}
-		tx, err := eng.Saga.Commit(ctx, rest[0], "", "cli")
+		tx, err := eng.CommitTransaction(ctx, rest[0], "", "cli")
 		if err != nil {
 			return emitErr(g, stdout, stderr, err)
 		}
@@ -790,7 +848,7 @@ func cmdTx(ctx context.Context, g globalOpts, args []string, stdout, stderr io.W
 		if fs.NArg() < 1 {
 			return emitErr(g, stdout, stderr, uerr.InvalidInput("tx abort requires <tx-id>"))
 		}
-		var res any
+		var res *saga.AbortResult
 		err := eng.WithWriteLock(func() error {
 			var aerr error
 			res, aerr = eng.Saga.Abort(ctx, fs.Arg(0), *approve, "", "cli")
@@ -798,7 +856,7 @@ func cmdTx(ctx context.Context, g globalOpts, args []string, stdout, stderr io.W
 		})
 		if err != nil {
 			if g.jsonOut && res != nil {
-				_ = emitJSON(stdout, res)
+				_ = emitJSON(stdout, uerr.WithReport(res, err))
 				return uerr.ExitCodeFor(err)
 			}
 			return emitErr(g, stdout, stderr, err)
@@ -869,8 +927,9 @@ func cmdPolicy(ctx context.Context, g globalOpts, args []string, stdout, stderr 
 		var immGlobs stringSlice
 		fs.StringVar(&reqApproval, "require-approval", "", "true|false")
 		fs.StringVar(&reqSigned, "require-signed", "", "true|false")
-		fs.Var(&immGlobs, "immutable-glob", "immutable glob pattern (repeatable)")
-		if err := fs.Parse(reorderFlags(rest, nil)); err != nil {
+		fs.Var(&immGlobs, "immutable-glob", "immutable glob pattern (repeatable, replaces the current list)")
+		clearGlobs := fs.Bool("clear-immutable-globs", false, "remove every immutable glob")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"clear-immutable-globs": true})); err != nil {
 			return emitErr(g, stdout, stderr, uerr.InvalidInput(err.Error()))
 		}
 		if reqApproval != "" {
@@ -891,10 +950,13 @@ func cmdPolicy(ctx context.Context, g globalOpts, args []string, stdout, stderr 
 		p.RetainCount = *retain
 		p.RetainMaxAgeHours = *maxAge
 		p.MaxEntropyDelta = *maxEnt
-		if len(immGlobs) > 0 {
+		if len(immGlobs) > 0 && *clearGlobs {
+			return emitErr(g, stdout, stderr, uerr.InvalidInput("--immutable-glob and --clear-immutable-globs exclude each other"))
+		}
+		if len(immGlobs) > 0 || *clearGlobs {
 			p.ImmutableGlobs = immGlobs
 		}
-		if err := eng.Policy.Set(ctx, *p); err != nil {
+		if err := eng.SetPolicy(ctx, *p, "", "cli"); err != nil {
 			return emitErr(g, stdout, stderr, err)
 		}
 		updated, _ := eng.Policy.Get(ctx)
@@ -953,10 +1015,11 @@ func cmdAgent(ctx context.Context, g globalOpts, args, passthrough []string, std
 		return rerr
 	})
 	if g.jsonOut && rep != nil {
-		_ = emitJSON(stdout, rep)
 		if err != nil {
+			_ = emitJSON(stdout, uerr.WithReport(rep, err))
 			return uerr.ExitCodeFor(err)
 		}
+		_ = emitJSON(stdout, rep)
 		return rep.CommandExitCode
 	}
 	if err != nil {
@@ -1006,7 +1069,12 @@ func cmdAudit(ctx context.Context, g globalOpts, args []string, stdout, stderr i
 		return uerr.ExitOK
 
 	case "verify":
-		res, err := eng.Audit.VerifyChain(ctx)
+		fs := newFlagSet("audit verify")
+		expectHead := fs.String("expect-head", "", "head hash noted earlier; fails when the ledger no longer contains it")
+		if err := fs.Parse(reorderFlags(rest, nil)); err != nil {
+			return emitErr(g, stdout, stderr, uerr.InvalidInput(err.Error()))
+		}
+		res, err := eng.Audit.VerifyChainFrom(ctx, *expectHead)
 		if g.jsonOut {
 			_ = emitJSON(stdout, res)
 			if err != nil {
@@ -1077,14 +1145,21 @@ func cmdDoctor(ctx context.Context, g globalOpts, args []string, stdout, stderr 
 	if err != nil {
 		return emitErr(g, stdout, stderr, err)
 	}
+	exit := uerr.ExitOK
+	if !rep.Healthy {
+		exit = uerr.ExitGeneral
+	}
 	if g.jsonOut {
-		return emitJSON(stdout, rep)
+		if c := emitJSON(stdout, rep); c != uerr.ExitOK {
+			return c
+		}
+		return exit
 	}
 	fmt.Fprintf(stdout, "Doctor: healthy=%t healed=%t findings=%d\n", rep.Healthy, rep.Healed, len(rep.Findings))
 	for _, f := range rep.Findings {
 		fmt.Fprintf(stdout, "  [%s] op=%s state=%s action=%s %s\n", f.Kind, f.OpID, f.State, f.ActionTaken, f.Details)
 	}
-	return uerr.ExitOK
+	return exit
 }
 
 func cmdServe(ctx context.Context, g globalOpts, args []string, stdout, stderr io.Writer) int {
@@ -1093,12 +1168,30 @@ func cmdServe(ctx context.Context, g globalOpts, args []string, stdout, stderr i
 	tokenEnv := fs.String("token-env", "URE_API_TOKEN", "environment variable containing bearer token")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate path")
 	tlsKey := fs.String("tls-key", "", "TLS private key path")
-	if err := fs.Parse(reorderFlags(args, nil)); err != nil {
+	autoInit := fs.Bool("init", false, "initialize the workspace with defaults if it does not exist yet")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"init": true})); err != nil {
 		return emitErr(g, stdout, stderr, uerr.InvalidInput(err.Error()))
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		return emitErr(g, stdout, stderr, uerr.InvalidInput("--tls-cert and --tls-key must be given together"))
+	}
+	if *autoInit {
+		if _, serr := os.Stat(config.NewLayout(g.storage).ConfigPath()); os.IsNotExist(serr) {
+			created, ierr := engine.Init(ctx, engine.InitOptions{StorageDir: g.storage, Cipher: autoInitCipher()})
+			if ierr != nil {
+				return emitErr(g, stdout, stderr, ierr)
+			}
+			_ = created.Close()
+		}
 	}
 	eng, err := openEngine(ctx, g)
 	if err != nil {
 		return emitErr(g, stdout, stderr, err)
+	}
+	if host, _, herr := net.SplitHostPort(*addr); herr == nil && *tlsCert == "" && host != "localhost" {
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			fmt.Fprintf(stderr, "warning: serving plain HTTP on %s; the API token travels unencrypted unless a TLS proxy is in front (or use --tls-cert/--tls-key)\n", *addr)
+		}
 	}
 	defer eng.Close()
 
@@ -1129,6 +1222,11 @@ func cmdMCP(ctx context.Context, g globalOpts, args []string, stdin io.Reader, s
 	if len(args) == 0 || args[0] != "serve" {
 		return emitErr(g, stdout, stderr, uerr.InvalidInput("expected 'ure mcp serve'"))
 	}
+	fs := newFlagSet("mcp serve")
+	allowApprove := fs.Bool("allow-approve", false, "let the connected agent approve recoveries and skip safety checkpoints")
+	if err := fs.Parse(reorderFlags(args[1:], map[string]bool{"allow-approve": true})); err != nil {
+		return emitErr(g, stdout, stderr, uerr.InvalidInput(err.Error()))
+	}
 	eng, err := openEngine(ctx, g)
 	if err != nil {
 		return emitErr(g, stdout, stderr, err)
@@ -1136,6 +1234,9 @@ func cmdMCP(ctx context.Context, g globalOpts, args []string, stdin io.Reader, s
 	defer eng.Close()
 
 	srv := mcp.NewServer(eng)
+	if *allowApprove {
+		srv.AllowApproval()
+	}
 	if err := srv.Serve(ctx, stdin, stdout); err != nil && err != context.Canceled {
 		return emitErr(g, stdout, stderr, uerr.IO("MCP stdio loop failed", err))
 	}
@@ -1209,7 +1310,7 @@ func emitErr(g globalOpts, stdout, stderr io.Writer, err error) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, `Universal Recovery Engine (URE) v0.1.0
+	fmt.Fprintln(w, "Universal Recovery Engine (URE) "+version.Version+`
 
 Global flags: --storage <dir>  --json  --quiet  --verbose
 
@@ -1218,7 +1319,7 @@ Commands:
   status     Show workspace status and backend info
   keygen     Generate Ed25519 signing keypair
   resource   add | remove | list protected resources
-  checkpoint create | list | inspect | diff | verify | tag | delete
+  checkpoint create | list | inspect | diff | verify | tag | delete | prune
   gc         Safe mark-and-sweep CAS garbage collection
   history    List WAIJ recovery operation history
   recovery   plan | execute | rehearsal

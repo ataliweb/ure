@@ -7,9 +7,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/meta"
 )
 
 // Ledger manages the hash-chained tamper-evident audit trail.
@@ -40,6 +40,8 @@ func (l *Ledger) Log(ctx context.Context, correlationID, eventType, actor string
 	if scrubbed == nil {
 		scrubbed = map[string]any{}
 	}
+	// correlation_id is a column of its own, which the entry hash does not cover; details are covered.
+	scrubbed["correlation_id"] = correlationID
 	// encoding/json sorts map keys canonically.
 	rawDetails, err := json.Marshal(scrubbed)
 	if err != nil {
@@ -59,8 +61,15 @@ type VerifyResult struct {
 }
 
 // VerifyChain validates sequential numbering, prev_hash links, and recomputed entry hashes
-// to detect any modification, deletion, or reordering of audit rows.
+// to detect any modification, deletion, or reordering of audit rows. Removing the newest rows leaves a
+// valid shorter chain; VerifyChainFrom detects that.
 func (l *Ledger) VerifyChain(ctx context.Context) (*VerifyResult, error) {
+	return l.VerifyChainFrom(ctx, "")
+}
+
+// VerifyChainFrom also requires the chain to contain expectHead, a head hash noted earlier and kept
+// outside the workspace.
+func (l *Ledger) VerifyChainFrom(ctx context.Context, expectHead string) (*VerifyResult, error) {
 	entries, err := l.store.GetAllAudit(ctx)
 	if err != nil {
 		return nil, err
@@ -72,6 +81,7 @@ func (l *Ledger) VerifyChain(ctx context.Context) (*VerifyResult, error) {
 	}
 	expectedPrev := meta.GenesisHash
 	expectedSeq := int64(1)
+	headSeen := expectHead == "" || expectHead == meta.GenesisHash
 	for _, e := range entries {
 		if e.Seq != expectedSeq {
 			res.Valid = false
@@ -92,9 +102,24 @@ func (l *Ledger) VerifyChain(ctx context.Context) (*VerifyResult, error) {
 			res.FailureDesc = fmt.Sprintf("entry_hash tamper detected at seq %d: expected %s, found %s", e.Seq, recomputed, e.EntryHash)
 			return res, uerr.Integrity(res.FailureDesc, nil)
 		}
+		var details struct {
+			CorrelationID *string `json:"correlation_id"`
+		}
+		if json.Unmarshal([]byte(e.DetailsJSON), &details) == nil && details.CorrelationID != nil && *details.CorrelationID != e.CorrelationID {
+			res.Valid = false
+			res.BrokenSeq = e.Seq
+			res.FailureDesc = fmt.Sprintf("correlation_id tamper detected at seq %d", e.Seq)
+			return res, uerr.Integrity(res.FailureDesc, nil)
+		}
+		headSeen = headSeen || e.EntryHash == expectHead
 		expectedPrev = e.EntryHash
 		res.HeadHash = e.EntryHash
 		expectedSeq++
+	}
+	if !headSeen {
+		res.Valid = false
+		res.FailureDesc = "expected head " + expectHead + " is not in the chain: entries were removed or the ledger was replaced"
+		return res, uerr.Integrity(res.FailureDesc, nil)
 	}
 	return res, nil
 }

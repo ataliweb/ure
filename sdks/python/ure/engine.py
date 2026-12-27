@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from .errors import UreError
+from .errors import UreError, UreValidationError
 from .models import (
     AuditVerification,
     Checkpoint,
@@ -47,23 +47,56 @@ def _normalize_health_checks(
         if isinstance(item, HealthCheck):
             out.append(item.to_dict())
         else:
-            out.append(dict(item))
+            check = dict(item)
+            if "timeout_seconds" in check:
+                check["timeout_ms"] = round(float(check.pop("timeout_seconds")) * 1000)
+            out.append(check)
     return out
 
 
 def _health_cli_flags(checks: list[dict[str, Any]], *, allow_tcp: bool = True) -> list[str]:
+    # A health check that cannot be passed on must fail loudly: dropping it would report a recovery
+    # as healthy although nobody looked.
     flags: list[str] = []
     for item in checks:
         kind = str(item.get("kind", "")).lower()
         target = str(item.get("target") or item.get("url") or item.get("path") or "")
-        if not target:
-            continue
-        if kind == "http":
-            flags.extend(["--health-http", target])
-        elif kind == "tcp" and allow_tcp:
-            flags.extend(["--health-tcp", target])
-        elif kind == "sqlite":
-            flags.extend(["--health-sqlite", target])
+        extra = set(item) - {"kind", "target", "url", "path"}
+        if extra:
+            raise UreValidationError(
+                f"Health check options {sorted(extra)} need the HTTP transport (endpoint=...)."
+            )
+        if not target or not (kind in ("http", "sqlite") or (kind == "tcp" and allow_tcp)):
+            raise UreValidationError(f"Health check not supported here: kind={kind} target={target}")
+        flags.extend([f"--health-{kind}", target])
+    return flags
+
+
+_POLICY_FLAGS = {
+    "require_approval": "--require-approval",
+    "require_signed": "--require-signed",
+    "max_recoveries_per_hour": "--max-recoveries-per-hour",
+    "retain_count": "--retain-count",
+    "retain_max_age_hours": "--retain-max-age-hours",
+    "max_entropy_delta": "--max-entropy-delta",
+}
+
+
+def _policy_cli_flags(updates: Mapping[str, Any]) -> list[str]:
+    # updated_at is read-only, but part of what get_policy() returns.
+    unknown = set(updates) - set(_POLICY_FLAGS) - {"immutable_globs", "updated_at"}
+    if unknown:
+        raise UreValidationError(f"Unknown policy settings: {sorted(unknown)}")
+    flags: list[str] = []
+    for key, value in updates.items():
+        if key == "immutable_globs":
+            if not value:
+                flags.append("--clear-immutable-globs")
+            for glob in value:
+                flags.extend(["--immutable-glob", str(glob)])
+        elif key in _POLICY_FLAGS:
+            text = str(value).lower() if isinstance(value, bool) else str(value)
+            flags.append(f"{_POLICY_FLAGS[key]}={text}")
     return flags
 
 
@@ -183,7 +216,7 @@ class RecoveryEngine:
         api_token: str | None = None,
         binary_path: str | os.PathLike[str] | None = None,
         retention: int | None = None,
-        timeout: float = 120.0,
+        timeout: float | None = None,
         transport: Transport | None = None,
     ) -> None:
         self.storage = str(storage)
@@ -265,6 +298,24 @@ class RecoveryEngine:
             st = {"ok": True, **st}
         return st
 
+    def doctor(self, *, heal: bool = False) -> dict[str, Any]:
+        """Report interrupted operations and, with heal=True, repair them.
+
+        Check `healthy` in the report: an unhealthy workspace is a result, not an exception.
+        """
+        if self.mode == "http":
+            res = self._transport.request_http("POST", "/v1/doctor", {"heal": heal})
+        else:
+            try:
+                res = self._transport.request_cli(["doctor", "--heal"] if heal else ["doctor"])
+            except UreError as exc:
+                # The CLI prints the report and exits with 1 when the workspace is unhealthy.
+                report = exc.details
+                if isinstance(report, dict) and "healthy" in report and "error" not in report:
+                    return report
+                raise
+        return res if isinstance(res, dict) else {"result": res}
+
     def history(self, *, limit: int | None = None) -> list[dict[str, Any]]:
         if self.mode == "http":
             query = {"limit": limit} if limit is not None else None
@@ -295,7 +346,7 @@ class RecoveryEngine:
                 "id": resource_id,
                 "kind": kind,
                 "path": path,
-                "exclude": excludes,
+                "excludes": excludes,
             }
             if dsn is not None:
                 body["dsn"] = dsn
@@ -337,6 +388,7 @@ class RecoveryEngine:
         parent_id: str | None = None,
         sign_key: str | None = None,
         worm_hours: int | None = None,
+        resource_ids: Sequence[str] | None = None,
     ) -> Checkpoint:
         tag_dict = {str(k): str(v) for k, v in (tags or {}).items()}
         if self.mode == "http":
@@ -344,9 +396,11 @@ class RecoveryEngine:
             if parent_id:
                 body["parent_id"] = parent_id
             if sign_key:
-                body["sign_key"] = sign_key
+                body["sign_key_path"] = sign_key
             if worm_hours is not None:
                 body["worm_hours"] = worm_hours
+            if resource_ids:
+                body["resource_ids"] = list(resource_ids)
             res = self._transport.request_http("POST", "/v1/checkpoints", body)
         else:
             args = ["checkpoint", "create"]
@@ -360,6 +414,8 @@ class RecoveryEngine:
                 args.extend(["--sign-key", sign_key])
             if worm_hours is not None:
                 args.extend(["--worm-hours", str(worm_hours)])
+            for resource_id in resource_ids or []:
+                args.extend(["--resource", resource_id])
             res = self._transport.request_cli(args)
         return Checkpoint.from_dict(res)
 
@@ -397,7 +453,7 @@ class RecoveryEngine:
         if self.mode == "http":
             body: dict[str, Any] = {}
             if pub_key:
-                body["pub_key"] = pub_key
+                body["pub_key_path"] = pub_key
             res = self._transport.request_http(
                 "POST", f"/v1/checkpoints/{_quote(checkpoint_id)}/verify", body
             )
@@ -409,16 +465,27 @@ class RecoveryEngine:
         return VerificationReport.from_dict(res)
 
     def delete_checkpoint(self, checkpoint_id: str, *, yes: bool = True) -> dict[str, Any]:
+        if not yes:
+            raise UreValidationError("Deleting a checkpoint requires yes=True.")
         if self.mode == "http":
             res = self._transport.request_http(
                 "DELETE", f"/v1/checkpoints/{_quote(checkpoint_id)}"
             )
         else:
-            args = ["checkpoint", "delete", checkpoint_id]
-            if yes:
-                args.append("--yes")
-            res = self._transport.request_cli(args)
+            res = self._transport.request_cli(["checkpoint", "delete", checkpoint_id, "--yes"])
         return res if isinstance(res, dict) else {"ok": True}
+
+    def prune(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """Delete the checkpoints that the retention policy no longer keeps."""
+        if self.mode == "http":
+            res = self._transport.request_http(
+                "POST", "/v1/checkpoints/prune", {"dry_run": dry_run}
+            )
+        else:
+            res = self._transport.request_cli(
+                ["checkpoint", "prune", "--dry-run" if dry_run else "--yes"]
+            )
+        return res if isinstance(res, dict) else {"result": res}
 
     def gc(self, *, dry_run: bool = False) -> dict[str, Any]:
         if self.mode == "http":
@@ -450,6 +517,7 @@ class RecoveryEngine:
         approve: bool = False,
         skip_safety: bool = False,
         health_checks: Sequence[HealthCheck | Mapping[str, Any]] | None = None,
+        pub_key: str | None = None,
     ) -> RecoveryResult:
         checks = _normalize_health_checks(health_checks)
         if self.mode == "http":
@@ -460,6 +528,8 @@ class RecoveryEngine:
             }
             if checks:
                 body["health_checks"] = checks
+            if pub_key:
+                body["pub_key_path"] = pub_key
             res = self._transport.request_http("POST", "/v1/recovery/execute", body)
         else:
             args = ["recovery", "execute", checkpoint_id]
@@ -467,6 +537,8 @@ class RecoveryEngine:
                 args.append("--approve")
             if skip_safety:
                 args.append("--skip-safety")
+            if pub_key:
+                args.extend(["--pub-key", pub_key])
             args.extend(_health_cli_flags(checks, allow_tcp=True))
             res = self._transport.request_cli(args)
         return RecoveryResult.from_dict(res)
@@ -477,6 +549,7 @@ class RecoveryEngine:
         *,
         keep_sandbox: bool = False,
         health_checks: Sequence[HealthCheck | Mapping[str, Any]] | None = None,
+        pub_key: str | None = None,
     ) -> RehearsalReport:
         checks = _normalize_health_checks(health_checks)
         if self.mode == "http":
@@ -486,11 +559,15 @@ class RecoveryEngine:
             }
             if checks:
                 body["health_checks"] = checks
+            if pub_key:
+                body["pub_key_path"] = pub_key
             res = self._transport.request_http("POST", "/v1/recovery/rehearsal", body)
         else:
             args = ["recovery", "rehearsal", checkpoint_id]
             if keep_sandbox:
                 args.append("--keep-sandbox")
+            if pub_key:
+                args.extend(["--pub-key", pub_key])
             args.extend(_health_cli_flags(checks, allow_tcp=False))
             res = self._transport.request_cli(args)
         return RehearsalReport.from_dict(res)
@@ -515,7 +592,13 @@ class RecoveryEngine:
             if idempotency_key:
                 args.extend(["--idempotency-key", idempotency_key])
             res = self._transport.request_cli(args)
-        return Transaction(self, TransactionRecord.from_dict(res))
+        rec = TransactionRecord.from_dict(res)
+        # A reused idempotency key can name a finished transaction, which protects nothing any more.
+        if rec.status.lower() in ("committed", "aborted", "failed"):
+            raise UreValidationError(
+                f"Transaction {rec.id} is already {rec.status}; use a new idempotency_key."
+            )
+        return Transaction(self, rec)
 
     def list_transactions(self) -> list[TransactionRecord]:
         if self.mode == "http":
@@ -550,8 +633,8 @@ class RecoveryEngine:
                 "target": target,
                 "method": method,
             }
-            if payload is not None:
-                body["payload"] = payload
+            if payload_str is not None:
+                body["payload"] = payload_str
             res = self._transport.request_http(
                 "POST", f"/v1/transactions/{_quote(tx_id)}/compensations", body
             )
@@ -634,29 +717,15 @@ class RecoveryEngine:
         return res if isinstance(res, dict) else {"result": res}
 
     def set_policy(self, updates: Mapping[str, Any]) -> dict[str, Any]:
+        """Change the given settings; settings left out or None keep their value."""
+        changes = {k: v for k, v in updates.items() if v is not None}
+        globs = changes.get("immutable_globs", [])
+        if isinstance(globs, str) or not isinstance(globs, Sequence):
+            raise UreValidationError("immutable_globs must be a list of patterns.")
         if self.mode == "http":
-            res = self._transport.request_http("PUT", "/v1/policy", dict(updates))
+            res = self._transport.request_http("PUT", "/v1/policy", changes)
         else:
-            args = ["policy", "set"]
-            flag_map = {
-                "require_approval": "--require-approval",
-                "require_signed": "--require-signed",
-                "max_recoveries_per_hour": "--max-recoveries-per-hour",
-                "retain_count": "--retain-count",
-                "retain_max_age_hours": "--retain-max-age-hours",
-                "max_entropy_delta": "--max-entropy-delta",
-            }
-            for key, value in updates.items():
-                if key == "immutable_globs" and isinstance(value, Sequence):
-                    for glob in value:
-                        args.extend(["--immutable-glob", str(glob)])
-                elif key in flag_map and value is not None:
-                    flag = flag_map[key]
-                    if isinstance(value, bool):
-                        args.append(f"{flag}={'true' if value else 'false'}")
-                    else:
-                        args.extend([flag, str(value)])
-            res = self._transport.request_cli(args)
+            res = self._transport.request_cli(["policy", "set", *_policy_cli_flags(changes)])
         return res if isinstance(res, dict) else {"result": res}
 
     def verify_audit(self) -> AuditVerification:
@@ -705,7 +774,18 @@ class RecoveryEngine:
         args.append(f"--auto-revert={'true' if auto_revert else 'false'}")
         args.append("--")
         args.extend(command)
-        res = self._transport.request_cli(args)
+        try:
+            res = self._transport.request_cli(args)
+        except UreError as exc:
+            # The guard exits with the command's own code. Without violations that is a result.
+            report = exc.details
+            if (
+                isinstance(report, dict)
+                and report.get("baseline_checkpoint_id")
+                and "error" not in report
+            ):
+                return report
+            raise
         return res if isinstance(res, dict) else {"result": res}
 
 
@@ -720,7 +800,7 @@ class AsyncRecoveryEngine:
         api_token: str | None = None,
         binary_path: str | os.PathLike[str] | None = None,
         retention: int | None = None,
-        timeout: float = 120.0,
+        timeout: float | None = None,
         transport: Transport | None = None,
     ) -> None:
         self._sync = RecoveryEngine(
@@ -770,6 +850,9 @@ class AsyncRecoveryEngine:
     async def health_check(self) -> dict[str, Any]:
         return await asyncio.to_thread(self._sync.health_check)
 
+    async def doctor(self, *, heal: bool = False) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.doctor, heal=heal)
+
     async def history(self, *, limit: int | None = None) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self._sync.history, limit=limit)
 
@@ -805,6 +888,7 @@ class AsyncRecoveryEngine:
         parent_id: str | None = None,
         sign_key: str | None = None,
         worm_hours: int | None = None,
+        resource_ids: Sequence[str] | None = None,
     ) -> Checkpoint:
         return await asyncio.to_thread(
             self._sync.checkpoint,
@@ -813,6 +897,7 @@ class AsyncRecoveryEngine:
             parent_id=parent_id,
             sign_key=sign_key,
             worm_hours=worm_hours,
+            resource_ids=resource_ids,
         )
 
     async def list_checkpoints(self) -> list[Checkpoint]:
@@ -836,6 +921,9 @@ class AsyncRecoveryEngine:
             self._sync.delete_checkpoint, checkpoint_id, yes=yes
         )
 
+    async def prune(self, *, dry_run: bool = False) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.prune, dry_run=dry_run)
+
     async def gc(self, *, dry_run: bool = False) -> dict[str, Any]:
         return await asyncio.to_thread(self._sync.gc, dry_run=dry_run)
 
@@ -849,6 +937,7 @@ class AsyncRecoveryEngine:
         approve: bool = False,
         skip_safety: bool = False,
         health_checks: Sequence[HealthCheck | Mapping[str, Any]] | None = None,
+        pub_key: str | None = None,
     ) -> RecoveryResult:
         return await asyncio.to_thread(
             self._sync.recover,
@@ -856,6 +945,7 @@ class AsyncRecoveryEngine:
             approve=approve,
             skip_safety=skip_safety,
             health_checks=health_checks,
+            pub_key=pub_key,
         )
 
     async def rehearsal(
@@ -864,12 +954,14 @@ class AsyncRecoveryEngine:
         *,
         keep_sandbox: bool = False,
         health_checks: Sequence[HealthCheck | Mapping[str, Any]] | None = None,
+        pub_key: str | None = None,
     ) -> RehearsalReport:
         return await asyncio.to_thread(
             self._sync.rehearsal,
             checkpoint_id,
             keep_sandbox=keep_sandbox,
             health_checks=health_checks,
+            pub_key=pub_key,
         )
 
     async def begin_transaction(

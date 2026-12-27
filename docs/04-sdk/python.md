@@ -17,13 +17,13 @@ Ensure the `ure` static binary is on `PATH` (for CLI-IPC mode), or start `ure se
 ```python
 from ure import RecoveryEngine
 
-with RecoveryEngine(storage="./.ure", binary="ure") as engine:
+with RecoveryEngine(storage="./.ure", binary_path="/usr/local/bin/ure") as engine:
     engine.initialize(hash_algo="sha256", compression="zstd", retain_count=20)
     engine.register_resource(
         resource_id="app-config",
         kind="directory",
         path="./config",
-        excludes=["*.tmp"],
+        exclude=["*.tmp"],
     )
 
     chk = engine.checkpoint(label="before-config-edit", tags={"env": "staging"})
@@ -41,6 +41,7 @@ Use `async with engine.transaction(...)` for atomic upgrade workflows. Exiting c
 
 ```python
 import asyncio
+import uuid
 from ure import AsyncRecoveryEngine
 
 
@@ -61,7 +62,7 @@ async def run_safe_upgrade() -> None:
 
         async with engine.transaction(
             label="before-v2-upgrade",
-            idempotency_key="upgrade-v2-001",
+            idempotency_key=f"upgrade-v2-{uuid.uuid4()}",
         ) as tx:
             await tx.add_compensation(
                 name="notify-rollback",
@@ -83,15 +84,15 @@ if __name__ == "__main__":
 
 ## HTTP REST v1 Transport Mode
 
-Connect to a running `ure serve` daemon using `base_url` and `token` (never hardcode production tokens; read from `URE_API_TOKEN` or `<storage>/api.token`):
+Connect to a running `ure serve` daemon using `endpoint` and `api_token` (never hardcode production tokens; read from `URE_API_TOKEN` or `<storage>/api.token`):
 
 ```python
 import os
 from ure import RecoveryEngine
 
 with RecoveryEngine(
-    base_url="http://127.0.0.1:8420",
-    token=os.environ["URE_API_TOKEN"],
+    endpoint="http://127.0.0.1:8420",
+    api_token=os.environ["URE_API_TOKEN"],
 ) as engine:
     status = engine.health_check()
     checkpoints = engine.list_checkpoints()
@@ -102,14 +103,20 @@ with RecoveryEngine(
 ## Recovery With Post-Swap Health Probes
 
 ```python
+from ure import HealthCheck
+
 result = engine.recover(
     checkpoint_id=chk.id,
     approve=True,
-    health_http="http://127.0.0.1:8080/health",
-    health_tcp="127.0.0.1:8080",
-    health_sqlite="./data/app.db",
+    health_checks=[
+        HealthCheck("http", "http://127.0.0.1:8080/health"),
+        HealthCheck("tcp", "127.0.0.1:8080"),
+        HealthCheck("sqlite", "./data/app.db"),
+    ],
 )
 ```
+
+`expected_status` and `timeout_seconds` of a `HealthCheck` need the HTTP transport; in CLI mode they raise `UreValidationError`.
 
 If any mandatory probe fails, the engine rolls back automatically to the pinned `pre_recovery_checkpoint_id` and raises the Python exception mapped to exit code `6` (`ERR_HEALTH_CHECK_FAILED`).
 

@@ -9,8 +9,8 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 const (
@@ -90,6 +90,12 @@ func (c *Codec) Close() {
 		c.dec.Close()
 		c.dec = nil
 	}
+}
+
+// KeyTrusted reports whether a chunk that cannot be decoded is certainly damaged, rather than written
+// with a different encryption key.
+func (c *Codec) KeyTrusted() bool {
+	return !c.cipher.Enabled() || c.cipher.KeyVerified()
 }
 
 // Encode compresses (if smaller) and optionally encrypts plaintext bound to digest.

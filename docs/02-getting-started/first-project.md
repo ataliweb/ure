@@ -53,7 +53,7 @@ ure init --storage ./.ure --hash blake2b-256 --cipher xchacha20-poly1305 --compr
 | Path | Purpose |
 | --- | --- |
 | `.ure/config.json` | Workspace hash algorithm, cipher, compression, retention & policy defaults |
-| `.ure/metadata.db` | ACID SQLite WAL database (`resources`, `checkpoints`, `transactions`, `audit_log`) |
+| `.ure/metadata.db` | ACID SQLite WAL database (`resources`, `checkpoints`, `transactions`, `audit`) |
 | `.ure/objects/<algo>/<2hex>/<2hex>/<digest>` | Sharded immutable FastCDC Content-Addressed Storage (CAS) chunks |
 | `.ure/manifests/` | Canonical JSON Merkle manifests (`<checkpoint_id>.json`) and detached `.sig` signatures |
 | `.ure/staging/` | Isolated two-phase recovery staging workspaces (`<op_id>/`) |

@@ -14,7 +14,7 @@ Bu belge, **Universal Recovery Engine (URE) v0.1.0** sisteminin üretim ortamın
 2. **İmzalama Zorunlu:** `ure keygen` üretildi; özel anahtar (`ed25519.key`) yalnızca yetkili yedekleme sürecinde erişilebilir; `ure policy set --require-signed=true` etkin.
 3. **Onay ve Oran Limiti:** `require-approval=true` ve `max-recoveries-per-hour` tanımlı.
 4. **Fidye Yazılımı Eşiği:** Kritik yollar `--immutable-glob` ile korunuyor ve `--max-entropy-delta` ayarlı; altın yedekler `--worm-hours` ile kilitleniyor.
-5. **Aynı Bölüm Yerleşimi:** `.ure/` dizini ile korunan ana dosya kaynakları aynı fiziksel bölümde yer alıyor (atomik `rename` garantisi).
+5. **Yerleşim ve Yedek:** `.ure/` başka bir diskte olabilir. `config.json`, `metadata.db`, `manifests/` ve `objects/` dördü birden yedekleniyor; `metadata.db` manifestlerden yeniden üretilemez.
 6. **Sürekli Doğrulama:** Zamanlanmış bir görev düzenli olarak `ure checkpoint verify`, `ure recovery rehearsal` ve `ure audit verify` çalıştırıyor.
 7. **Ağ İzolasyonu ve TLS:** `ure serve` yalnızca `127.0.0.1:8420` arayüzüne bağlı; ağ dışına açılması gerekiyorsa `--tls-cert` / `--tls-key` ve ters vekil arkasında çalışıyor.
 8. **Dış Kopya (*Off-Host*):** Kritik checkpoint'ler ayrı bir sunucuya veya S3 Object Lock kovasına çoğaltılıyor.
@@ -57,6 +57,8 @@ ure serve \
 | `POST` | `/v1/checkpoints/{id}/verify` | Kriptografik blok ve imza doğrulaması çalıştır |
 | `GET` | `/v1/checkpoints/{id}/diff/{target}` | İki checkpoint veya `working` arasındaki farkı ve `ΔH` raporunu al |
 | `POST` | `/v1/gc` | Referanssız CAS bloklarını temizle |
+| `POST` | `/v1/checkpoints/prune` | Saklama politikasını uygula (`dry_run: true` verilmezse **siler**) |
+| `POST` | `/v1/doctor` | Yarım kalan kurtarmaları denetle; `heal: true` ile onar |
 | `GET` | `/v1/history` | İşlem geçmişini getir |
 | `POST` | `/v1/recovery/plan` | Kuru çalıştırma (*dry-run*) kurtarma planı |
 | `POST` | `/v1/recovery/execute` | 12-durumlu WAIJ atomik kurtarma çalıştır |
@@ -67,10 +69,12 @@ ure serve \
 | `POST` | `/v1/transactions/{id}/commit` | Saga işlemini onayla/kapat |
 | `POST` | `/v1/transactions/{id}/abort` | Ters sırada telafiler ve taban kurtarma ile iptal et |
 | `GET` | `/v1/policy` | Etkin politikayı görüntüle |
-| `PUT` | `/v1/policy` | Politikayı güncelle |
+| `PUT` | `/v1/policy` | Politikayı güncelle (gönderilmeyen alanlar değişmez) |
 | `GET` | `/v1/audit` | Denetim defteri kayıtlarını getir |
-| `GET` | `/v1/audit/verify` | Hash-zincirli denetim defterini doğrula |
+| `GET` | `/v1/audit/verify` | Hash-zincirli denetim defterini doğrula (`?expect_head=<hash>` ile sondan silmeyi de yakala) |
 | `GET` | `/v1/metrics` | Prometheus formatında operasyonel metrikler |
+
+Bilinmeyen JSON alanları `400` ile reddedilir. Hata durumları: `403` politika/onay/WORM, `404` bulunamadı, `422` bütünlük/imza, `423` kilit, `429` hız sınırı, `502` sağlık kontrolü (geri alındı). Alan listesi: [API Reference](../11-reference/api-reference.md).
 
 ### Hızlı `curl` Doğrulama Örnekleri
 
@@ -120,7 +124,7 @@ scrape_configs:
 | Denetim zinciri doğrulaması başarısız (`ure audit verify`) | `P1 — Kritik` | Olası kurcalama/silme olayı; güvenlik ekibine eskalasyon yap ve dış kopyaları izole et |
 | Yüksek Shannon entropi sıçraması (`ΔH` ihlali) | `P1 — Kritik` | Fidye yazılımı şüphesi; yazan süreçleri izole et, budama (`gc`) çalıştırma |
 | Kurtarma sonrası sağlık kontrolü düşmesi (`exit 6`) | `P2 — Yüksek` | URE otomatik geri alma uyguladı; uygulama günlüklerini ve hedef checkpoint sürümünü incele |
-| Uzun süren kilit çakışması (`exit 7`) | `P3 — Orta` | Takılı süreci kontrol et; ölü süreçse `ure doctor --heal` çalıştır |
+| Uzun süren kilit çakışması (`exit 7`) | `P3 — Orta` | Kilidi tutan süreci `.ure/workspace.lock` içinden bul; ölen süreç kilidi tutmaz |
 | Art arda başarısız `rehearsal` | `P2 — Yüksek` | En son sağlam checkpoint'e kadar doğrula; disk alanı ve SQLite sağlığını kontrol et |
 
 ---
@@ -156,13 +160,13 @@ WantedBy=multi-user.target
 
 | Belirti / Çıkış Kodu | Olası Neden | Çözüm Adımları |
 |---|---|---|
-| `exit 7` (`ERR_LOCKED`) | Başka bir `ure` komutu çalışıyor veya ölü süreç `.ure/workspace.lock` bıraktı | Çalışan `ure` sürecini bekle; süreç öldüyse `ure doctor` ile kontrol edip `ure doctor --heal` çalıştır |
+| `exit 7` (`ERR_LOCKED`) | Başka bir `ure` komutu şu anda yazıyor | Bitmesini bekleyip yeniden dene. Bayat kilit oluşmaz; `.ure/workspace.lock` dosyasını silmeyin |
 | `exit 4` (`ERR_INTEGRITY` / `ERR_CRYPTO`) | Yanlış `URE_PASSPHRASE`, yanlış `ed25519.pub` veya diskte bozulmuş CAS bloğu | Parola/anahtar değişkenlerini doğrula; bozuk bloğu `ure checkpoint verify <id> --verbose` ile saptayıp uzak kopyadan değiştir |
 | `exit 5` (`ERR_APPROVAL_REQUIRED`) | Politikada `require_approval=true` aktif | Kurtarma planını (`ure recovery plan <id>`) inceledikten sonra `--approve` bayrağı ekle |
 | `exit 5` (`ERR_WORM_LOCKED`) | Checkpoint `--worm-hours` süresi henüz dolmadı | Kilit süresinin bitmesini bekle; WORM kilitleri güvenlik gereği erken zorla silinmez |
-| `exit 6` (`ERR_HEALTH_CHECK_FAILED`) | Kurtarma tamamlandı ancak HTTP/TCP/SQLite sağlık kontrolü geçmedi | URE otomatik olarak güvenlik checkpoint'ine döndü. Uygulama/port durumunu ve yanlış `--health-*` URL'ini kontrol et |
+| `exit 6` (`ERR_HEALTH_CHECK_FAILED`) | Kurtarma tamamlandı ancak HTTP/TCP/SQLite sağlık kontrolü geçmedi | URE önceki canlı durumu otomatik olarak geri koydu. Uygulama/port durumunu ve yanlış `--health-*` URL'ini kontrol et |
 | Windows'ta dosya değiştirme hatası (`exit 1`) | Başka bir uygulama hedef dosyayı veya SQLite veritabanını açık tutuyor | İlgili servisi geçici olarak durdurup kurtarmayı tekrar çalıştır |
-| Disk kullanımında beklenmeyen artış | Çok sık alınan ve `gc` çalıştırılmayan checkpoint'ler | `ure gc --dry-run` ile geri kazanılabilir alanı gör; süresi dolan kilitsiz kayıtları temizleyip `ure gc` çalıştır |
+| Disk kullanımında beklenmeyen artış | Çok sık alınan ve `gc` çalıştırılmayan checkpoint'ler | `ure gc --dry-run` ile geri kazanılabilir alanı gör; `ure checkpoint prune --yes` ile saklama politikasını uygula, ardından `ure gc` çalıştır |
 
 ---
 
@@ -173,7 +177,7 @@ WantedBy=multi-user.target
 ```mermaid
 flowchart TD
     Incident["Olay Tespiti (Bozulma / Hatalı Dağıtım / Ajan Hatası)"] --> Freeze["1. Yazıcı Süreçleri ve GC'yi Durdur"]
-    Freeze --> Doctor["2. ure doctor --heal (WAIJ & Kilit Onarımı)"]
+    Freeze --> Doctor["2. ure doctor --heal (WAIJ Onarımı)"]
     Doctor --> Audit["3. ure audit verify (Kurcalama Kontrolü)"]
     Audit --> Select["4. En Son Temiz Checkpoint'i Seç & Verify Et"]
     Select --> Diff["5. ure checkpoint diff ID working (Etkiyi Gör)"]
@@ -185,7 +189,7 @@ flowchart TD
 ### Adım Adım Komutlar
 
 ```bash
-# 1. Çökme artığı, kilit ve yarım WAIJ günlüklerini denetle ve onar
+# 1. Çökme artığı ve yarım WAIJ günlüklerini denetle ve onar
 ure doctor
 ure doctor --heal
 

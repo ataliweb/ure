@@ -12,8 +12,8 @@ Many backup and workflow tools blur the line between local filesystem atomicity,
 
 Enforce and document **explicit, honest consistency boundaries** across every URE layer and documentation guide:
 
-1. **Same-Filesystem Local Files**: Atomic per-file swap from `<storage>/staging/<op_id>/` following full staged verification.
-2. **Cross-Device Local Mounts (`EXDEV`)**: Explicitly classified as journaled copy-verify-replace, crash-recoverable via WAIJ + `ure doctor --heal` rather than kernel-atomic rename.
+1. **Local Files**: Atomic per file: the verified staged file is copied next to its target and renamed there.
+2. **Whole Recoveries**: A recovery of many files is not one atomic step, on one mount or several. It is journaled and crash-recoverable via WAIJ + `ure doctor --heal`.
 3. **Databases (`sqlite` / `postgres`)**: Explicitly scoped as **point-in-time consistent snapshots** (with SQLite `PRAGMA integrity_check` verification and PostgreSQL logical dump/restore), *not* continuous physical WAL PITR or retroactive reversal of downstream replicas.
 4. **External Side Effects (HTTP APIs, webhooks, payments, emails)**: Explicitly excluded from filesystem rollback promises and modeled solely through **Distributed Sagas & Idempotent Compensating Transactions** (`ADR-009`).
 5. **Single-Host Metadata Scope (`v0.1.0`)**: Explicitly declare SQLite WAL (`metadata.db`) as single-host/single-writer via `workspace.lock`; do not support NFS/SMB shared concurrent writes to `metadata.db`.

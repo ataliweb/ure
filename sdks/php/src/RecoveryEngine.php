@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Ure;
 
 use Throwable;
+use Ure\Exception\UreException;
+use Ure\Exception\ValidationException;
 use Ure\Transport\CliTransport;
 use Ure\Transport\HttpTransport;
 use Ure\Transport\TransportInterface;
@@ -18,6 +20,15 @@ use Ure\Transport\TransportInterface;
  */
 final class RecoveryEngine
 {
+    private const POLICY_FLAGS = [
+        'require_approval' => '--require-approval',
+        'require_signed' => '--require-signed',
+        'max_recoveries_per_hour' => '--max-recoveries-per-hour',
+        'retain_count' => '--retain-count',
+        'retain_max_age_hours' => '--retain-max-age-hours',
+        'max_entropy_delta' => '--max-entropy-delta',
+    ];
+
     private readonly TransportInterface $transport;
 
     public function __construct(
@@ -26,7 +37,7 @@ final class RecoveryEngine
         ?string $apiToken = null,
         ?string $binaryPath = null,
         private readonly ?int $retention = null,
-        float $timeoutSeconds = 60.0,
+        float $timeoutSeconds = 3600.0,
         ?TransportInterface $transport = null,
     ) {
         if ($transport !== null) {
@@ -105,6 +116,29 @@ final class RecoveryEngine
     }
 
     /**
+     * Report interrupted operations and, with `$heal`, repair them. Check `healthy` in the report: an
+     * unhealthy workspace is a result, not an exception.
+     *
+     * @return array<string, mixed>
+     */
+    public function doctor(bool $heal = false): array
+    {
+        if ($this->mode() === 'http') {
+            return $this->transport->requestHttp('POST', '/v1/doctor', ['heal' => $heal]);
+        }
+        try {
+            return $this->transport->requestCli($heal ? ['doctor', '--heal'] : ['doctor']);
+        } catch (UreException $e) {
+            // The CLI prints the report and exits with 1 when the workspace is unhealthy.
+            $report = $e->details;
+            if (is_array($report) && isset($report['healthy']) && !isset($report['error'])) {
+                return $report;
+            }
+            throw $e;
+        }
+    }
+
+    /**
      * @return list<array<string, mixed>>
      */
     public function history(?int $limit = null): array
@@ -132,7 +166,7 @@ final class RecoveryEngine
                 'id' => $id,
                 'kind' => $kind,
                 'path' => $path,
-                'exclude' => array_values($exclude),
+                'excludes' => array_values($exclude),
             ];
             if ($dsn !== null) {
                 $body['dsn'] = $dsn;
@@ -176,6 +210,7 @@ final class RecoveryEngine
 
     /**
      * @param array<string, string> $tags
+     * @param list<string> $resourceIds only capture these registered resources; default is all of them
      * @return array<string, mixed>
      */
     public function checkpoint(
@@ -184,6 +219,7 @@ final class RecoveryEngine
         ?string $parentId = null,
         ?string $signKey = null,
         ?int $wormHours = null,
+        array $resourceIds = [],
     ): array {
         if ($this->mode() === 'http') {
             $body = [
@@ -194,10 +230,13 @@ final class RecoveryEngine
                 $body['parent_id'] = $parentId;
             }
             if ($signKey !== null) {
-                $body['sign_key'] = $signKey;
+                $body['sign_key_path'] = $signKey;
             }
             if ($wormHours !== null) {
                 $body['worm_hours'] = $wormHours;
+            }
+            if ($resourceIds !== []) {
+                $body['resource_ids'] = array_values($resourceIds);
             }
             return $this->transport->requestHttp('POST', '/v1/checkpoints', $body);
         }
@@ -222,6 +261,10 @@ final class RecoveryEngine
         if ($wormHours !== null) {
             $args[] = '--worm-hours';
             $args[] = (string) $wormHours;
+        }
+        foreach ($resourceIds as $resourceId) {
+            $args[] = '--resource';
+            $args[] = $resourceId;
         }
         return $this->transport->requestCli($args);
     }
@@ -267,7 +310,7 @@ final class RecoveryEngine
     public function verify(string $checkpointId, ?string $pubKey = null): array
     {
         if ($this->mode() === 'http') {
-            $body = $pubKey !== null ? ['pub_key' => $pubKey] : [];
+            $body = $pubKey !== null ? ['pub_key_path' => $pubKey] : [];
             return $this->transport->requestHttp(
                 'POST',
                 '/v1/checkpoints/' . rawurlencode($checkpointId) . '/verify',
@@ -288,15 +331,26 @@ final class RecoveryEngine
      */
     public function deleteCheckpoint(string $checkpointId, bool $yes = true): array
     {
+        if (!$yes) {
+            throw new ValidationException('Deleting a checkpoint requires yes: true.');
+        }
         if ($this->mode() === 'http') {
             return $this->transport->requestHttp('DELETE', '/v1/checkpoints/' . rawurlencode($checkpointId));
         }
 
-        $args = ['checkpoint', 'delete', $checkpointId];
-        if ($yes) {
-            $args[] = '--yes';
-        }
-        return $this->transport->requestCli($args);
+        return $this->transport->requestCli(['checkpoint', 'delete', $checkpointId, '--yes']);
+    }
+
+    /**
+     * Delete the checkpoints that the retention policy no longer keeps.
+     *
+     * @return array<string, mixed>
+     */
+    public function prune(bool $dryRun = false): array
+    {
+        return $this->mode() === 'http'
+            ? $this->transport->requestHttp('POST', '/v1/checkpoints/prune', ['dry_run' => $dryRun])
+            : $this->transport->requestCli(['checkpoint', 'prune', $dryRun ? '--dry-run' : '--yes']);
     }
 
     /**
@@ -328,6 +382,7 @@ final class RecoveryEngine
         bool $approve = false,
         bool $skipSafety = false,
         array $healthChecks = [],
+        ?string $pubKey = null,
     ): array {
         if ($this->mode() === 'http') {
             $body = [
@@ -336,7 +391,10 @@ final class RecoveryEngine
                 'skip_safety' => $skipSafety,
             ];
             if ($healthChecks !== []) {
-                $body['health_checks'] = $healthChecks;
+                $body['health_checks'] = array_map([self::class, 'healthBody'], array_values($healthChecks));
+            }
+            if ($pubKey !== null) {
+                $body['pub_key_path'] = $pubKey;
             }
             return $this->transport->requestHttp('POST', '/v1/recovery/execute', $body);
         }
@@ -348,19 +406,10 @@ final class RecoveryEngine
         if ($skipSafety) {
             $args[] = '--skip-safety';
         }
-        foreach ($healthChecks as $hc) {
-            $kind = strtolower($hc['kind']);
-            $flag = match ($kind) {
-                'http' => '--health-http',
-                'tcp' => '--health-tcp',
-                'sqlite' => '--health-sqlite',
-                default => null,
-            };
-            if ($flag !== null && $hc['target'] !== '') {
-                $args[] = $flag;
-                $args[] = $hc['target'];
-            }
+        if ($pubKey !== null) {
+            array_push($args, '--pub-key', $pubKey);
         }
+        array_push($args, ...self::healthCliFlags($healthChecks, ['http', 'tcp', 'sqlite']));
         return $this->transport->requestCli($args);
     }
 
@@ -372,6 +421,7 @@ final class RecoveryEngine
         string $checkpointId,
         bool $keepSandbox = false,
         array $healthChecks = [],
+        ?string $pubKey = null,
     ): array {
         if ($this->mode() === 'http') {
             $body = [
@@ -379,7 +429,10 @@ final class RecoveryEngine
                 'keep_sandbox' => $keepSandbox,
             ];
             if ($healthChecks !== []) {
-                $body['health_checks'] = $healthChecks;
+                $body['health_checks'] = array_map([self::class, 'healthBody'], array_values($healthChecks));
+            }
+            if ($pubKey !== null) {
+                $body['pub_key_path'] = $pubKey;
             }
             return $this->transport->requestHttp('POST', '/v1/recovery/rehearsal', $body);
         }
@@ -388,18 +441,10 @@ final class RecoveryEngine
         if ($keepSandbox) {
             $args[] = '--keep-sandbox';
         }
-        foreach ($healthChecks as $hc) {
-            $kind = strtolower($hc['kind']);
-            $flag = match ($kind) {
-                'http' => '--health-http',
-                'sqlite' => '--health-sqlite',
-                default => null,
-            };
-            if ($flag !== null && $hc['target'] !== '') {
-                $args[] = $flag;
-                $args[] = $hc['target'];
-            }
+        if ($pubKey !== null) {
+            array_push($args, '--pub-key', $pubKey);
         }
+        array_push($args, ...self::healthCliFlags($healthChecks, ['http', 'sqlite']));
         return $this->transport->requestCli($args);
     }
 
@@ -411,15 +456,23 @@ final class RecoveryEngine
                 $body['idempotency_key'] = $idempotencyKey;
             }
             $rec = $this->transport->requestHttp('POST', '/v1/transactions', $body);
-            return new Transaction($this, $rec);
+        } else {
+            $args = ['tx', 'begin', '--label', $label];
+            if ($idempotencyKey !== null) {
+                $args[] = '--idempotency-key';
+                $args[] = $idempotencyKey;
+            }
+            $rec = $this->transport->requestCli($args);
         }
 
-        $args = ['tx', 'begin', '--label', $label];
-        if ($idempotencyKey !== null) {
-            $args[] = '--idempotency-key';
-            $args[] = $idempotencyKey;
+        $tx = new Transaction($this, $rec);
+        // A reused idempotency key can name a finished transaction, which protects nothing any more.
+        if (in_array(strtolower($tx->status), ['committed', 'aborted', 'failed'], true)) {
+            throw new ValidationException(
+                "Transaction {$tx->id} is already {$tx->status}; use a new idempotencyKey."
+            );
         }
-        return new Transaction($this, $this->transport->requestCli($args));
+        return $tx;
     }
 
     /**
@@ -449,6 +502,15 @@ final class RecoveryEngine
                     $tx->abort($approveOnAbort);
                 } catch (Throwable $abortErr) {
                     $tx->abortError = $abortErr;
+                    // The caller must learn that its changes are still in place, not only why $fn failed.
+                    throw new UreException(
+                        "Transaction failed ({$e->getMessage()}) and could not be rolled back: {$abortErr->getMessage()}",
+                        null,
+                        1,
+                        null,
+                        ['abort_error' => $abortErr->getMessage()],
+                        $e,
+                    );
                 }
             }
             throw $e;
@@ -488,7 +550,7 @@ final class RecoveryEngine
                 'method' => $method,
             ];
             if ($payload !== null) {
-                $body['payload'] = $payload;
+                $body['payload'] = is_string($payload) ? $payload : json_encode($payload, JSON_THROW_ON_ERROR);
             }
             return $this->transport->requestHttp(
                 'POST',
@@ -553,41 +615,23 @@ final class RecoveryEngine
     }
 
     /**
+     * Change the given settings; settings left out or null keep their value.
+     *
      * @param array<string, mixed> $updates
      * @return array<string, mixed>
      */
     public function setPolicy(array $updates): array
     {
-        if ($this->mode() === 'http') {
-            return $this->transport->requestHttp('PUT', '/v1/policy', $updates);
-        }
-
-        $args = ['policy', 'set'];
-        $flagMap = [
-            'require_approval' => '--require-approval',
-            'require_signed' => '--require-signed',
-            'max_recoveries_per_hour' => '--max-recoveries-per-hour',
-            'retain_count' => '--retain-count',
-            'retain_max_age_hours' => '--retain-max-age-hours',
-            'max_entropy_delta' => '--max-entropy-delta',
-        ];
-        foreach ($updates as $key => $value) {
-            if ($key === 'immutable_globs' && is_array($value)) {
-                foreach ($value as $glob) {
-                    $args[] = '--immutable-glob';
-                    $args[] = (string) $glob;
-                }
-            } elseif (isset($flagMap[$key]) && $value !== null) {
-                $flag = $flagMap[$key];
-                if (is_bool($value)) {
-                    $args[] = $flag . '=' . ($value ? 'true' : 'false');
-                } else {
-                    $args[] = $flag;
-                    $args[] = (string) $value;
-                }
+        $changes = array_filter($updates, static fn (mixed $v): bool => $v !== null);
+        if (isset($changes['immutable_globs'])) {
+            if (!is_array($changes['immutable_globs'])) {
+                throw new ValidationException('immutable_globs must be an array of patterns.');
             }
+            $changes['immutable_globs'] = array_values($changes['immutable_globs']);
         }
-        return $this->transport->requestCli($args);
+        return $this->mode() === 'http'
+            ? $this->transport->requestHttp('PUT', '/v1/policy', $changes)
+            : $this->transport->requestCli(['policy', 'set', ...self::policyCliFlags($changes)]);
     }
 
     /**
@@ -643,7 +687,81 @@ final class RecoveryEngine
         foreach ($command as $part) {
             $args[] = $part;
         }
-        return $this->transport->requestCli($args);
+        try {
+            return $this->transport->requestCli($args);
+        } catch (UreException $e) {
+            // The guard exits with the command's own code. Without violations that is a result.
+            $report = $e->details;
+            if (is_array($report) && isset($report['baseline_checkpoint_id']) && !isset($report['error'])) {
+                return $report;
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $changes
+     * @return list<string>
+     */
+    private static function policyCliFlags(array $changes): array
+    {
+        $flags = [];
+        foreach ($changes as $key => $value) {
+            if ($key === 'immutable_globs') {
+                if ($value === []) {
+                    $flags[] = '--clear-immutable-globs';
+                }
+                foreach ($value as $glob) {
+                    array_push($flags, '--immutable-glob', (string) $glob);
+                }
+            } elseif (isset(self::POLICY_FLAGS[$key])) {
+                $text = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
+                $flags[] = self::POLICY_FLAGS[$key] . '=' . $text;
+            } elseif ($key !== 'updated_at') {
+                // updated_at is read-only, but part of what getPolicy() returns.
+                throw new ValidationException("Unknown policy setting: {$key}");
+            }
+        }
+        return $flags;
+    }
+
+    /**
+     * @param array<string, mixed> $check
+     * @return array<string, mixed>
+     */
+    private static function healthBody(array $check): array
+    {
+        if (isset($check['timeout_seconds'])) {
+            $check['timeout_ms'] = (int) round((float) $check['timeout_seconds'] * 1000);
+            unset($check['timeout_seconds']);
+        }
+        return $check;
+    }
+
+    /**
+     * A health check that cannot be passed on must fail loudly: dropping it would report a recovery
+     * as healthy although nobody looked.
+     *
+     * @param array<int, array<string, mixed>> $checks
+     * @param list<string> $kinds
+     * @return list<string>
+     */
+    private static function healthCliFlags(array $checks, array $kinds): array
+    {
+        $flags = [];
+        foreach ($checks as $check) {
+            $kind = strtolower((string) ($check['kind'] ?? ''));
+            $target = (string) ($check['target'] ?? '');
+            if (array_diff(array_keys($check), ['kind', 'target']) !== []) {
+                throw new ValidationException('Health check options besides kind and target need the HTTP transport.');
+            }
+            if ($target === '' || !in_array($kind, $kinds, true)) {
+                throw new ValidationException("Health check not supported here: kind={$kind} target={$target}");
+            }
+            $flags[] = "--health-{$kind}";
+            $flags[] = $target;
+        }
+        return $flags;
     }
 
     /**

@@ -1,6 +1,7 @@
 package errors
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -158,4 +159,15 @@ func IsCode(err error, code string) bool {
 		return ue.Code == code
 	}
 	return false
+}
+
+// WithReport returns the JSON object of a report with an "error" member added, so that clients get
+// both what happened and why the operation counts as failed.
+func WithReport(report any, err error) map[string]any {
+	out := map[string]any{}
+	if raw, merr := json.Marshal(report); merr == nil {
+		_ = json.Unmarshal(raw, &out)
+	}
+	out["error"] = map[string]any{"code": CodeFor(err), "message": err.Error(), "exit_code": ExitCodeFor(err)}
+	return out
 }

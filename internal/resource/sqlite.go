@@ -3,16 +3,17 @@ package resource
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/crypto"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 // SQLiteSnapshotInfo describes a verified consistent SQLite online snapshot.
@@ -21,12 +22,13 @@ type SQLiteSnapshotInfo struct {
 	Size         int64  `json:"size"`
 	SchemaHash   string `json:"schema_hash"`
 	IntegrityOK  bool   `json:"integrity_ok"`
-	Method       string `json:"method"` // vacuum_into or wal_checkpoint_copy
+	Method       string `json:"method"`
 }
 
 // SnapshotSQLite creates a consistent online snapshot of srcPath at destPath,
 // verifies it with PRAGMA integrity_check, and computes its schema hash.
-// All file/DB handles are explicitly closed before returning (safe on Windows).
+// All file/DB handles are explicitly closed before returning (safe on Windows). It does not change the
+// source database, and it reports ERR_INTEGRITY only when the source itself is damaged.
 func SnapshotSQLite(ctx context.Context, srcPath, destPath string) (*SQLiteSnapshotInfo, error) {
 	if _, err := os.Stat(srcPath); err != nil {
 		return nil, uerr.NotFoundf("sqlite source %s not found: %v", srcPath, err)
@@ -36,26 +38,24 @@ func SnapshotSQLite(ctx context.Context, srcPath, destPath string) (*SQLiteSnaps
 	}
 	_ = os.Remove(destPath)
 
-	srcDSN := filepath.ToSlash(srcPath) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	srcDSN := filepath.ToSlash(srcPath) + "?_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", srcDSN)
 	if err != nil {
 		return nil, uerr.IO("open sqlite source "+srcPath, err)
 	}
 	db.SetMaxOpenConns(1)
 
-	method := "vacuum_into"
 	escapedDest := strings.ReplaceAll(filepath.ToSlash(destPath), "'", "''")
 	_, vacErr := db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escapedDest))
+	_ = db.Close()
 	if vacErr != nil {
-		// Fallback for empty/new SQLite files or filesystems where VACUUM INTO fails.
-		method = "wal_checkpoint_copy"
-		_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
-		_ = db.Close()
-		if cerr := copyRegularFile(srcPath, destPath); cerr != nil {
-			return nil, uerr.IO(fmt.Sprintf("sqlite backup fallback copy failed (vacuum err: %v)", vacErr), cerr)
+		_ = os.Remove(destPath)
+		var se *sqlite.Error
+		if errors.As(vacErr, &se) && (se.Code()&0xff == sqlite3.SQLITE_CORRUPT || se.Code()&0xff == sqlite3.SQLITE_NOTADB) {
+			return nil, uerr.Integrity("sqlite database is damaged: "+srcPath, vacErr)
 		}
-	} else {
-		_ = db.Close()
+		// Copying the raw file instead could capture a half-written transaction.
+		return nil, uerr.IO("snapshot sqlite database "+srcPath+" (is another process holding a lock?)", vacErr)
 	}
 
 	ok, schemaHash, detail, verr := VerifySQLite(ctx, destPath)
@@ -76,7 +76,7 @@ func SnapshotSQLite(ctx context.Context, srcPath, destPath string) (*SQLiteSnaps
 		Size:         fi.Size(),
 		SchemaHash:   schemaHash,
 		IntegrityOK:  true,
-		Method:       method,
+		Method:       "vacuum_into",
 	}, nil
 }
 
@@ -133,26 +133,4 @@ func VerifySQLite(ctx context.Context, dbPath string) (ok bool, schemaHash strin
 	_ = sRows.Close()
 	hash := "sha256:" + crypto.SHA256Hex([]byte(schemaBuilder.String()))
 	return true, hash, "ok", nil
-}
-
-func copyRegularFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
 }

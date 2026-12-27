@@ -8,7 +8,7 @@ Bu belge, **Universal Recovery Engine (URE) v1** protokolünün iç mimarisini, 
 
 ## 1. Üst Düzey Bileşen Mimarisi
 
-URE, tek bir sıfır-CGO statik sistem ikili dosyası (Go `1.24+`, modül yolu `github.com/universal-recovery-engine/ure`) içinde birbirinden kesin arayüzlerle ayrılmış katmanlardan oluşur:
+URE, tek bir sıfır-CGO statik sistem ikili dosyası (Go `1.26+`, modül yolu `github.com/ataliweb/ure`) içinde birbirinden kesin arayüzlerle ayrılmış katmanlardan oluşur:
 
 ```mermaid
 flowchart TB
@@ -60,9 +60,9 @@ Varsayılan depolama dizini `./.ure` yoludur (`--storage <dir>` veya `URE_STORAG
 
 ```text
 <storage>/
-├── config.json                               # Çalışma alanı ayarları (hash, cipher, compression, policy)
+├── config.json                               # Çalışma alanı ayarları (hash_algo, cipher, compression, kdf_salt_hex, key_check)
 ├── api.token                                 # 0600 izinli otomatik üretilmiş 256-bit hex Bearer token
-├── workspace.lock                            # PID ve zaman damgalı münhasır işlem kilidi
+├── workspace.lock                            # Yazma sırasında işletim sistemi kilidi; sahibini adlandırır
 ├── metadata.db                               # SQLite WAL meta veri veritabanı (modernc.org/sqlite)
 ├── objects/
 │   └── <algo>/                               # sha256 veya blake2b-256
@@ -132,34 +132,47 @@ Her checkpoint manifesti deterministik biçimde (yollar sözlük sırasıyla, JS
 
 ```json
 {
-  "schema_version": "ure.manifest/v1",
-  "checkpoint_id": "cp_20261227_002500_a1b2c3",
-  "parent_id": "cp_20261226_180000_9z8y7x",
-  "created_at": "2026-12-27T00:25:00Z",
-  "hash_algorithm": "blake2b-256",
+  "schema_version": 1,
+  "id": "chk-20261227T002500Z-a1b2c3d4",
+  "parent_id": "chk-20261226T180000Z-9f8e7d6c",
   "label": "v2-gecis-oncesi",
-  "tags": { "env": "prod" },
+  "tags": {
+    "env": "prod"
+  },
+  "created_at": "2026-12-27T00:25:00Z",
+  "hash_algo": "blake2b-256",
+  "cipher": "none",
+  "compression": "zstd",
+  "merkle_root": "blake2b-256:...",
   "resources": [
     {
       "id": "app-config",
       "kind": "directory",
-      "root_path": "./config",
-      "entries": [
+      "root_path": "/srv/app/config",
+      "files": [
         {
-          "path": "app.yaml",
-          "mode": "0644",
+          "rel_path": "app.yaml",
           "size": 148,
+          "mode": 420,
+          "mod_time_nano": 1798329300000000000,
+          "content_digest": "blake2b-256:...",
           "entropy": 4.21,
           "chunks": [
-            { "offset": 0, "length": 148, "digest": "blake2b-256:..." }
+            {
+              "index": 0,
+              "offset": 0,
+              "size": 148,
+              "digest": "blake2b-256:..."
+            }
           ]
         }
       ]
     }
-  ],
-  "merkle_root": "blake2b-256:..."
+  ]
 }
 ```
+
+(Boyut ve sayaç alanları kısalık için çıkarıldı; tam liste: [Manifest Format](../13-design/manifest-format.md).)
 
 ### Artımlı Soy Ağacı (*Parent-Linked Lineage*) ve Hızlı Fark
 
@@ -189,24 +202,25 @@ URE bu sorunu **12-durumlu Write-Ahead Intent Journal (WAIJ)** ve **iki aşamal�
 stateDiagram-v2
     [*] --> INIT
     INIT --> VALIDATING_POLICY : "İstek alındı, WAIJ açıldı"
-    VALIDATING_POLICY --> QUARANTINED : "Politika / WORM / Onay ihlali"
-    VALIDATING_POLICY --> VERIFYING_MANIFEST : "Politika geçti"
-    VERIFYING_MANIFEST --> QUARANTINED : "İmza veya şema hatası"
-    VERIFYING_MANIFEST --> CREATING_SAFETY_CHECKPOINT : "Manifest doğrulandı"
-    CREATING_SAFETY_CHECKPOINT --> STAGING_CHUNKS : "Güvenlik noktası sabitlendi"
-    STAGING_CHUNKS --> QUARANTINED : "Eksik / bozuk CAS bloğu"
-    STAGING_CHUNKS --> VERIFYING_STAGED : "Staging tamamlandı"
-    VERIFYING_STAGED --> QUARANTINED : "Staging hash uyuşmazlığı"
-    VERIFYING_STAGED --> ATOMIC_SWAPPING : "Tüm bloklar doğrulandı"
+    VALIDATING_POLICY --> ROLLED_BACK : "Politika / Onay ihlali (canlı veri değişmedi)"
+    VALIDATING_POLICY --> VERIFYING_SOURCE : "Politika geçti"
+    VERIFYING_SOURCE --> ROLLED_BACK : "İmza veya şema hatası"
+    VERIFYING_SOURCE --> SAFETY_CHECKPOINTED : "Manifest doğrulandı"
+    SAFETY_CHECKPOINTED --> STAGING_ARTIFACTS : "Güvenlik noktası sabitlendi"
+    STAGING_ARTIFACTS --> ROLLED_BACK : "Eksik / bozuk CAS bloğu"
+    STAGING_ARTIFACTS --> VERIFYING_STAGED : "Staging tamamlandı"
+    VERIFYING_STAGED --> ROLLED_BACK : "Staging hash uyuşmazlığı"
+    VERIFYING_STAGED --> PRE_COMMIT_BARRIER : "Tüm bloklar doğrulandı"
+    PRE_COMMIT_BARRIER --> ATOMIC_SWAPPING : "Geri dönülebilir son nokta"
     ATOMIC_SWAPPING --> PROBING_HEALTH : "Hedef değiştirme tamamlandı"
     ATOMIC_SWAPPING --> ROLLING_BACK : "G/Ç veya kilit hatası"
     PROBING_HEALTH --> COMMITTED : "Tüm sağlık yoklamaları geçti"
     PROBING_HEALTH --> ROLLING_BACK : "Zorunlu sağlık kontrolü başarısız"
-    ROLLING_BACK --> ROLLED_BACK : "Güvenlik noktasına dönüldü"
-    ROLLING_BACK --> QUARANTINED : "Kritik geri alma hatası (müdahale gerekli)"
+    ROLLING_BACK --> ROLLED_BACK : "Önceki canlı durum geri konuldu"
+    ROLLING_BACK --> QUARANTINED : "Geri alma tamamlanamadı"
+    QUARANTINED --> ROLLED_BACK : "ure doctor --heal"
     COMMITTED --> [*]
     ROLLED_BACK --> [*]
-    QUARANTINED --> [*]
 ```
 
 ### Her Durumun Sözleşmesi
@@ -215,16 +229,19 @@ stateDiagram-v2
 |---|---|---|---|
 | 1 | `INIT` | Hayır | İşlemi iptal et, boş günlük kaydını kapat |
 | 2 | `VALIDATING_POLICY` | Hayır | İşlemi güvenle iptal et |
-| 3 | `VERIFYING_MANIFEST` | Hayır | İşlemi güvenle iptal et |
-| 4 | `CREATING_SAFETY_CHECKPOINT` | Hayır | Tamamlanmamış güvenlik noktasını işaretle, işlemi iptal et |
-| 5 | `STAGING_CHUNKS` | Hayır | `.ure/staging/<op_id>/` artıklarını temizle; canlı hedef dokunulmamıştır |
+| 3 | `VERIFYING_SOURCE` | Hayır | İşlemi güvenle iptal et |
+| 4 | `SAFETY_CHECKPOINTED` | Hayır | İşlemi iptal et; güvenlik noktası durur |
+| 5 | `STAGING_ARTIFACTS` | Hayır | `.ure/staging/<op_id>/` artıklarını temizle; canlı hedef dokunulmamıştır |
 | 6 | `VERIFYING_STAGED` | Hayır | `.ure/staging/<op_id>/` artıklarını temizle |
-| 7 | `ATOMIC_SWAPPING` | **Kısmen/Evet** | Sabitlenmiş `pre_recovery_checkpoint_id` üzerinden deterministik geri alma başlat |
-| 8 | `PROBING_HEALTH` | Evet | Sağlık yoklamalarını yeniden koştur veya güvenlik noktasına geri al |
-| 9 | `COMMITTED` | Evet (Doğrulandı) | Artık staging alanını temizle, başarı durumunu koru |
-| 10 | `ROLLING_BACK` | **Geri alınıyor** | Kaldığı adımdan idempotent biçimde `ROLLED_BACK` durumuna tamamla |
-| 11 | `ROLLED_BACK` | Hayır (Eski haline döndü) | Staging temizliğini tamamla |
-| 12 | `QUARANTINED` | İnceleme bekliyor | Otomatik mutasyon yapma; denetim kaydıyla operatöre raporla |
+| 7 | `PRE_COMMIT_BARRIER` | Hayır | `.ure/staging/<op_id>/` artıklarını temizle |
+| 8 | `ATOMIC_SWAPPING` | **Kısmen/Evet** | Günlükte yazılı her dosyanın yedeğini ters sırada yerine koy |
+| 9 | `PROBING_HEALTH` | Evet | Aynı şekilde geri al; sağlık yoklamaları yeniden çalıştırılmaz |
+| 10 | `COMMITTED` | Evet (Doğrulandı) | Artık staging alanını temizle, başarı durumunu koru |
+| 11 | `ROLLING_BACK` | **Geri alınıyor** | Geri almayı `ROLLED_BACK` durumuna tamamla |
+| 12 | `ROLLED_BACK` | Hayır (Eski halinde) | Staging temizliğini tamamla |
+| — | `QUARANTINED` | Belirsiz | Olağan bir adım değildir: geri alma da başarısız oldu. Yedekler saklanır, her `--heal` yeniden dener; yedek eksikse hiçbir şeye dokunmaz |
+
+Aynı yolları sonradan geri yükleyen ve tamamlanmış bir kurtarma varsa eski işlem geri alınmaz; aksi halde yeni veri ezilirdi. `ure doctor --heal` çözülemeyen bir şey kalırsa `1` koduyla çıkar.
 
 ---
 
@@ -245,10 +262,10 @@ Bu ayrım sayesinde `ure gc` çöp toplama işlemi, meta veri deposundaki tüm a
 
 ## 6. Eşzamanlılık ve Kilitleme Modeli
 
-URE, aynı depolama dizini üzerinde yıkıcı yarış koşullarını (*race conditions*) önlemek için `.ure/workspace.lock` atomik kilit dosyasını kullanır:
-- Kilit dosyası oluşturan sürecin **PID** ve **zaman damgasını** taşır.
+URE, aynı depolama dizini üzerinde yıkıcı yarış koşullarını (*race conditions*) önlemek için `.ure/workspace.lock` üzerinde işletim sistemi kilidi tutar (Linux/macOS: `flock`, Windows: `LockFileEx`):
+- Dosyanın varlığı bir şey ifade etmez; içeriği yalnızca kilidi son alan süreci adlandırır (`pid`, `hostname`, `created_at`).
 - Başka bir mutasyon işlemi (checkpoint oluşturma, GC, kurtarma, politika güncelleme) aynı anda çalışmaya kalkarsa hemen **çıkış kodu `7` (`ERR_LOCKED`)** döner.
-- Bir süreç aniden öldüğünde kalan bayat kilit (*stale lock*) `ure doctor --heal` tarafından PID canlılık kontrolüyle güvenle temizlenir.
+- Bayat kilit oluşmaz: süreç ölürse kilidi işletim sistemi bırakır. Dosyayı silmeyin.
 
 ---
 

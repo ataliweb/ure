@@ -8,7 +8,7 @@ Because `ure` compiles statically with `CGO_ENABLED=0`, the final runtime image 
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM golang:1.24-alpine AS builder
+FROM golang:1.26-alpine AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -16,16 +16,17 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ure ./cmd/ure
 
 FROM alpine:3.21
-RUN addgroup -S ure && adduser -S -G ure ure \
-    && mkdir -p /data/.ure /workspace \
-    && chown -R ure:ure /data /workspace
+RUN addgroup -S -g 10001 ure && adduser -S -D -H -u 10001 -G ure ure \
+    && mkdir -p /data/.ure \
+    && chown -R ure:ure /data
 COPY --from=builder /out/ure /usr/local/bin/ure
 USER ure
-WORKDIR /workspace
-ENV URE_STORAGE=/data/.ure
+WORKDIR /data
+ENV URE_STORAGE=/data/.ure HOME=/data
+VOLUME ["/data"]
 EXPOSE 8420
 ENTRYPOINT ["ure"]
-CMD ["serve", "--addr", "127.0.0.1:8420"]
+CMD ["serve", "--init", "--addr", "0.0.0.0:8420"]
 ```
 
 If using the repository's root `Dockerfile`, build directly:
@@ -33,23 +34,30 @@ If using the repository's root `Dockerfile`, build directly:
 ```bash
 docker build -t ure:0.1.0 .
 docker run --rm ure:0.1.0 version
+
+# Without arguments the image creates a missing workspace in /data and serves the API.
+# Set URE_PASSPHRASE as well to have the new workspace encrypted (aes-256-gcm).
+# Publish the port on the host loopback only.
+docker run -d -p 127.0.0.1:8420:8420 -v ure_data:/data -e URE_API_TOKEN ure:0.1.0
 ```
 
 ## 2. Running CLI Commands Against a Bind-Mounted Workspace
 
-Mount both the workspace and storage directory on the **same Docker volume/mount** whenever possible so staging swaps avoid cross-device copies (`EXDEV`):
+The container runs as UID `10001`, which normally cannot write to a directory of your host user. Run it with your own UID and GID, so that restored files also keep the ownership you expect:
 
 ```bash
-docker run --rm \
+docker run --rm --user "$(id -u):$(id -g)" \
   -v "$(pwd):/workspace" \
   -e URE_STORAGE=/workspace/.ure \
   ure:0.1.0 init
 
-docker run --rm \
+docker run --rm --user "$(id -u):$(id -g)" \
   -v "$(pwd):/workspace" \
   -e URE_STORAGE=/workspace/.ure \
   ure:0.1.0 status --json
 ```
+
+The storage directory does not have to be on the same mount as the data: URE copies every restored file next to its target and renames it there.
 
 ## 3. Running `ure serve` via Docker Compose
 
@@ -61,16 +69,17 @@ services:
     image: ure:0.1.0
     restart: unless-stopped
     environment:
-      URE_STORAGE: /workspace/.ure
+      URE_STORAGE: /data/.ure
       URE_API_TOKEN: "${URE_API_TOKEN:?set strong 32+ byte token}"
     command:
       - serve
+      - --init
       - --addr
       - 0.0.0.0:8420
       - --token-env
       - URE_API_TOKEN
     volumes:
-      - app_state:/workspace
+      - app_state:/data # the only path in the image that UID 10001 can write to
     ports:
       - "127.0.0.1:8420:8420"
     healthcheck:
@@ -87,7 +96,13 @@ volumes:
 
 ## 4. Container Permissions & Volume Ownership
 
-When bind-mounting host directories on Linux, match the container UID/GID (`--user "$(id -u):$(id -g)"`) so restored files preserve expected host ownership.
+Docker gives a new named volume the ownership of the directory it is mounted on. In the image only `/data` belongs to UID `10001`; a named volume at any other path belongs to root, and `ure` fails with a permission error. Mount named volumes at `/data`, or change their owner once:
+
+```bash
+docker run --rm --user 0 --entrypoint chown -v my_volume:/mnt ure:0.1.0 -R 10001:10001 /mnt
+```
+
+For bind mounts use `--user` as shown in section 2.
 
 ## Related Documents
 

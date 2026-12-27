@@ -1,5 +1,6 @@
-MODULE      := github.com/universal-recovery-engine/ure
-VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "0.1.0")
+MODULE      := github.com/ataliweb/ure
+# Without the "v" of the tag, like the release binaries.
+VERSION     ?= $(patsubst v%,%,$(shell git describe --tags --always --dirty 2>/dev/null || echo "0.1.0"))
 COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 BUILD_DATE  ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "unknown")
 
@@ -22,22 +23,23 @@ build:
 	@mkdir -p $(BIN_DIR)
 	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/ure
 
-test:
+# The test targets rebuild the binary first, so they never run against an old one.
+test: build
 	CGO_ENABLED=0 go test -count=1 ./...
 
 bench:
 	CGO_ENABLED=0 go test -run=^$$ -bench=. -benchmem ./...
 
-test-python:
+test-python: build
 	URE_BINARY=$(CURDIR)/$(BINARY) $(PYTHON) -m unittest discover -s sdks/python/tests -v
 
-test-node:
-	URE_BINARY=$(CURDIR)/$(BINARY) node --test sdks/typescript/tests/sdk.test.mjs
+test-node: build
+	URE_BINARY=$(CURDIR)/$(BINARY) npm --prefix sdks/typescript test
 
-test-php:
-	@command -v php >/dev/null 2>&1 || { echo "php not installed; skipping PHP syntax check"; exit 0; }
-	@find sdks/php examples/php_transactional_deploy -name '*.php' -exec php -l {} +
-	@if [ -x sdks/php/vendor/bin/phpunit ]; then cd sdks/php && ./vendor/bin/phpunit; else echo "PHPUnit not installed; syntax check passed."; fi
+# Needs PHP and Composer. One file per "php -l": PHP before 8.3 checks only the first one.
+test-php: build
+	find sdks/php examples/php_transactional_deploy -name vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
+	cd sdks/php && composer install --no-interaction --no-progress && URE_BINARY=$(CURDIR)/$(BINARY) vendor/bin/phpunit
 
 lint:
 	go vet ./...

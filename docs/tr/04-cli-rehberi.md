@@ -95,13 +95,14 @@ ure resource remove web-cfg
 ### 3.3 Checkpoint Yaşam Döngüsü ve Çöp Toplama
 
 ```text
-ure checkpoint create [--label <label>] [--tag <k=v>...] [--parent <id>] [--sign-key <path>] [--worm-hours <int>]
+ure checkpoint create [--label <label>] [--resource <id>...] [--tag <k=v>...] [--parent <id>] [--sign-key <path>] [--worm-hours <int>]
 ure checkpoint list
 ure checkpoint inspect <id>
 ure checkpoint diff <base-id> [target-id|working]
 ure checkpoint verify <id> [--pub-key <path>]
 ure checkpoint tag <id> <k=v>...
 ure checkpoint delete <id> [--yes]
+ure checkpoint prune [--dry-run] [--yes]
 ure gc [--dry-run]
 ure history [--limit <n>]
 ```
@@ -114,18 +115,22 @@ ure checkpoint create \
   --label "surum-2.4-oncesi" \
   --tag env=prod \
   --tag release=2.4.0 \
-  --parent cp_01JXYZ... \
+  --parent chk-20261227T002500Z-a1b2c3d4 \
   --sign-key ./.ure/keys/ed25519.key \
   --worm-hours 72
 
 # Canlı çalışma alanı ile son checkpoint farkı
-ure checkpoint diff cp_01JXYZ... working --json
+ure checkpoint diff chk-20261227T002500Z-a1b2c3d4 working --json
 
 # İmza ve tüm blok özetlerinin doğrulanması
-ure checkpoint verify cp_01JXYZ... --pub-key ./.ure/keys/ed25519.pub
+ure checkpoint verify chk-20261227T002500Z-a1b2c3d4 --pub-key ./.ure/keys/ed25519.pub
 
 # Sonradan etiket ekleme
-ure checkpoint tag cp_01JXYZ... verified=true approved_by=sre
+ure checkpoint tag chk-20261227T002500Z-a1b2c3d4 verified=true approved_by=sre
+
+# Saklama politikasını uygula (hiçbir şey kendiliğinden silinmez)
+ure checkpoint prune --dry-run
+ure checkpoint prune --yes
 
 # Çöp toplama önizlemesi ve uygulaması
 ure gc --dry-run
@@ -139,24 +144,24 @@ ure history --limit 25
 
 ```text
 ure recovery plan <id>
-ure recovery execute <id> [--approve] [--skip-safety] [--health-http <url>] [--health-tcp <host:port>] [--health-sqlite <path>]
-ure recovery rehearsal <id> [--keep-sandbox] [--health-http <url>] [--health-sqlite <path>]
+ure recovery execute <id> [--approve] [--skip-safety] [--pub-key <path>] [--health-http <url>] [--health-tcp <host:port>] [--health-sqlite <path>]
+ure recovery rehearsal <id> [--keep-sandbox] [--pub-key <path>] [--health-http <url>] [--health-sqlite <path>]
 ```
 
 Örnekler:
 
 ```bash
 # 1. Değişiklik planını ve politika durumunu önizle
-ure recovery plan cp_01JXYZ... --json
+ure recovery plan chk-20261227T002500Z-a1b2c3d4 --json
 
 # 2. Canlı sisteme dokunmadan izole prova ve RTO ölçümü yap
-ure recovery rehearsal cp_01JXYZ... --health-sqlite ./data/orders.db --json
+ure recovery rehearsal chk-20261227T002500Z-a1b2c3d4 --health-sqlite ./data/orders.db --json
 
 # Hata ayıklamak için prova kum havuzunu silmeden koru
-ure recovery rehearsal cp_01JXYZ... --keep-sandbox
+ure recovery rehearsal chk-20261227T002500Z-a1b2c3d4 --keep-sandbox
 
 # 3. Sağlık yoklamalı ve otomatik geri almalı iki aşamalı kurtarma
-ure recovery execute cp_01JXYZ... \
+ure recovery execute chk-20261227T002500Z-a1b2c3d4 \
   --approve \
   --health-http http://127.0.0.1:8080/healthz \
   --health-tcp 127.0.0.1:5432 \
@@ -179,7 +184,7 @@ ure tx list
 Örnek:
 
 ```bash
-TX_ID=$(ure tx begin --label "siparis-guncelleme" --idempotency-key "req-9812" --json | jq -r '.id')
+TX_ID=$(ure tx begin --label "siparis-guncelleme" --idempotency-key "req-9812-$(date +%s)" --json | jq -r '.id')
 
 ure tx compensate "$TX_ID" \
   --name "bildirimi-iptal-et" \
@@ -199,11 +204,14 @@ ure tx commit "$TX_ID"
 # ure tx abort "$TX_ID" --approve
 ```
 
+> [!IMPORTANT]
+> Her denemede **yeni** bir `--idempotency-key` kullanın. İşlem açıkken aynı anahtar aynı işlemi döndürür; tamamlanmış, iptal edilmiş veya başarısız bir işlemin anahtarı reddedilir (`exit 2`).
+
 ### 3.6 Politika ve Fidye Yazılımı Koruması (`policy`)
 
 ```text
 ure policy show
-ure policy set [--require-approval=true|false] [--max-recoveries-per-hour <n>] [--retain-count <n>] [--retain-max-age-hours <n>] [--require-signed=true|false] [--max-entropy-delta <float>] [--immutable-glob <glob>...]
+ure policy set [--require-approval=true|false] [--max-recoveries-per-hour <n>] [--retain-count <n>] [--retain-max-age-hours <n>] [--require-signed=true|false] [--max-entropy-delta <float>] [--immutable-glob <glob>... | --clear-immutable-globs]
 ```
 
 Örnek:
@@ -221,6 +229,8 @@ ure policy set \
 
 ure policy show --json
 ```
+
+`--immutable-glob` ile eşleşen bir dosyayı değiştirecek kurtarma, `--approve` verilmedikçe reddedilir (`exit 5`).
 
 ### 3.7 Yapay Zeka Ajan Koruması (`agent guard`)
 
@@ -247,26 +257,30 @@ Ayrıntılı analiz için [06 — Yapay Zeka Ajan Koruması ve MCP](06-yapay-zek
 
 ```text
 ure audit list [--limit <n>]
-ure audit verify
+ure audit verify [--expect-head <hash>]
 ure audit export [--out <file>]
 ure doctor [--heal]
 ```
 
-`ure doctor --heal` şu durumları otomatik denetler ve güvenli şekilde onarır:
-- Çalışma alanı dizin yapısı ve `metadata.db` SQLite bütünlüğü (`PRAGMA integrity_check`)
+`ure audit verify` sondan silinen kayıtları tek başına fark edemez. Son kaydın hash değerini başka bir yerde saklayın ve `--expect-head <hash>` ile doğrulayın. `ure doctor`, çalışma alanı sağlıksızsa `exit 1` ile çıkar.
+
+`ure doctor --heal` şu durumları denetler ve güvenli şekilde onarır:
 - Kesilmiş veya yarım kalmış **WAIJ** günlükleri (`.ure/journal/*.json`)
-- Artık `.ure/staging/<op_id>/` geçici klasörleri
-- Ölü sürece ait bayat `.ure/workspace.lock` kilidi
+- Geri alması tamamlanamamış (`QUARANTINED`) işlemler: yeniden dener
+- Artık `.ure/staging/<op_id>/` klasörleri
+
+Okunamayan bir günlüğün staging klasörüne dokunmaz, çünkü değiştirilen dosyaların tek kopyası orada olabilir. Çözülemeyen bir şey kalırsa `1` koduyla çıkar.
 
 ### 3.9 Sunucu ve MCP Modları (`serve`, `mcp serve`)
 
 ```text
-ure serve [--addr 127.0.0.1:8420] [--token-env URE_API_TOKEN] [--tls-cert <path> --tls-key <path>]
-ure mcp serve
+ure serve [--init] [--addr 127.0.0.1:8420] [--token-env URE_API_TOKEN] [--tls-cert <path> --tls-key <path>]
+ure mcp serve [--allow-approve]
 ```
 
 - `ure serve`: `URE_API_TOKEN` verilmezse `<storage>/api.token` dosyasına otomatik olarak `0600` izinli 256-bit rastgele hex Bearer token üretir. `GET /v1/healthz` dışındaki tüm uç noktalarda `Authorization: Bearer <token>` zorunludur.
-- `ure mcp serve`: Stdio üzerinden JSON-RPC 2.0 konuşarak yapay zeka ajanlarına 11 güvenli kurtarma aracı sunar.
+- `--init`: Çalışma alanı yoksa oluşturur (Docker imajının varsayılanı). `URE_PASSPHRASE` veya ana anahtar tanımlıysa `aes-256-gcm` ile şifreli, değilse şifresiz açar.
+- `ure mcp serve`: Stdio üzerinden JSON-RPC 2.0 konuşarak yapay zeka ajanlarına 11 güvenli kurtarma aracı sunar. Ajan kendi kurtarmasını onaylayamaz; buna yalnızca `--allow-approve` ile izin verirsiniz.
 
 ---
 
@@ -278,7 +292,10 @@ ure mcp serve
 |---|---|
 | `URE_STORAGE` | Varsayılan `./.ure` yerine kullanılacak depolama dizini |
 | `URE_PASSPHRASE` | `aes-256-gcm` veya `xchacha20-poly1305` zarf şifreleme için Argon2id parolası |
-| `URE_MASTER_KEY_FILE` | Parola yerine harici 256-bit anahtar dosyası yolu (KEK) |
+| `URE_MASTER_KEY_FILE` | Parola yerine KEK: 64 hex karakter içeren dosyanın yolu (`openssl rand -hex 32`) |
+| `URE_MASTER_KEY` | KEK'in kendisi (64 hex karakter); dosyaya göre önceliklidir |
+| `URE_POSTGRES_DSN` | Meta veriyi `metadata.db` yerine PostgreSQL'de tutar |
+| `URE_S3_ENDPOINT`, `URE_S3_BUCKET`, `URE_S3_REGION`, `URE_S3_PREFIX`, `URE_S3_ACCESS_KEY_ID`, `URE_S3_SECRET_ACCESS_KEY`, `URE_S3_OBJECT_LOCK_MODE` | CAS bloklarını S3 uyumlu kovada tutar |
 | `URE_API_TOKEN` | `ure serve` HTTP API için sabit zamanlı doğrulanan Bearer belirteci |
 
 ---

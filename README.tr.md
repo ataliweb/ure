@@ -7,7 +7,7 @@
 [![Sürüm](https://img.shields.io/badge/sürüm-0.1.0-0ea5e9.svg)](CHANGELOG.md)
 [![Protokol](https://img.shields.io/badge/protokol-URE%20v1-6366f1.svg)](docs/tr/03-mimari-ve-protokol.md)
 [![Lisans](https://img.shields.io/badge/lisans-Apache%202.0-10b981.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.24%2B%20(CGO__ENABLED%3D0)-00ADD8.svg)](Makefile)
+[![Go](https://img.shields.io/badge/Go-1.26%2B%20(CGO__ENABLED%3D0)-00ADD8.svg)](Makefile)
 [![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0-f59e0b.svg)](docs/tr/06-yapay-zeka-ajan-korumasi-mcp.md)
 [![Dil](https://img.shields.io/badge/dokümantasyon-TR%20%7C%20EN-1e293b.svg)](docs/tr/INDEX.md)
 
@@ -73,7 +73,7 @@ Geleneksel araçlar bu problemi parça parça çözmeye çalışır ancak kritik
 | **Fidye Yazılımı Kalkanı** | WORM ve Shannon Entropi (`ΔH`) | `--worm-hours` değiştirilemez saklama kilitleri, `ΔH` entropi sıçrama sensörü, `immutable-glob` koruması ve S3 Object Lock başlıkları |
 | **Denetim ve Gözlemlenebilirlik** | Hash-Zincirli Denetim Defteri | Değiştirildiği matematiksel olarak saptanan (`ure audit verify`) ekleme-only günlük, JSONL dışa aktarım ve `/v1/metrics` Prometheus çıkışı |
 | **Yapay Zeka Ajan Güvenliği** | MCP Sunucusu ve Ajan Kalkanı | Stdio üzerinden JSON-RPC 2.0 `ure mcp serve` (11 araç) ve `ure agent guard` ile politika tabanlı otomatik geri alma |
-| **Taşınabilirlik** | Sıfır-CGO Statik İkili Dosya | Go 1.24+ (`CGO_ENABLED=0`), saf Go SQLite (`modernc.org/sqlite`), `pgx/v5`, Windows/Linux/macOS çapraz derleme |
+| **Taşınabilirlik** | Sıfır-CGO Statik İkili Dosya | Go 1.26+ (`CGO_ENABLED=0`), saf Go SQLite (`modernc.org/sqlite`), `pgx/v5`, Windows/Linux/macOS çapraz derleme |
 
 ---
 
@@ -142,21 +142,22 @@ URE geliştirme ilkesi gereği yalnızca uygulaması ve otomatik testleri buluna
 | Zstd Sıkıştırma ve Mark-and-Sweep GC (`ure gc`) | `COMPLETE` | Referans verilmeyen blokların güvenli temizliği; `--dry-run` önizleme modu |
 | Zarf AEAD Şifreleme (AES-256-GCM / XChaCha20-Poly1305) | `COMPLETE` | Argon2id KDF ve nesne başına DEK; harici KMS entegrasyonu ortam değişkeni/dosya kancası ile sınırlı |
 | Ed25519 Manifest İmzalama & Hash-Zincirli Denetim Defteri | `COMPLETE` | `ure keygen`, ayrık `.sig` doğrulaması ve `ure audit verify` zincir bütünlüğü kontrolü |
-| 12-Durumlu WAIJ Atomik Kurtarma & `ure doctor --heal` | `COMPLETE` | Aynı dosya sistemi üzerinde atomik yeniden adlandırma; farklı disk/bölümler (*cross-volume*) arasında günlüklenmiş kopyalama ve geri alma |
+| 12-Durumlu WAIJ Atomik Kurtarma & `ure doctor --heal` | `COMPLETE` | Her dosya hedefinin yanına kopyalanıp atomik olarak yeniden adlandırılır (`.ure` başka diskte olabilir); çok dosyalı kurtarma günlüklüdür, tek bir atomik adım değildir |
 | Sağlık Kontrolleri (`http`, `tcp`, `sqlite`) & Otomatik Geri Alma | `COMPLETE` | Başarısız zorunlu yoklamada sabitlenmiş güvenlik kontrol noktasına otomatik dönüş (çıkış kodu `6`) |
 | İzole Kurtarma Provası (`ure recovery rehearsal`) | `COMPLETE` | Geçici kum havuzunda tam geri yükleme, kriptografik doğrulama, sağlık kontrolü ve RTO ölçümü |
 | Yerel Dosya Sistemi & SQLite Çevrimiçi Yedekleme Adaptörü | `COMPLETE` | Kanonik yol sınırlaması, symlink kaçış reddi ve `PRAGMA integrity_check` doğrulaması |
 | WORM Saklama Kilitleri & Shannon Entropi (`ΔH`) Kalkanı | `COMPLETE` | Yerel politika düzeyinde silme engeli ve entropi sıçrama tespiti; çekirdek (*kernel*) immutable bitleri işletim sistemine bağlıdır |
 | HTTP REST v1 (`ure serve`), Bearer Token & Prometheus `/v1/metrics` | `COMPLETE` | Varsayılan `127.0.0.1:8420` bağlantısı, otomatik `0600` `api.token` üretimi ve isteğe bağlı TLS |
 | Gömülü MCP Sunucusu (`ure mcp serve`) & `ure agent guard` | `COMPLETE` | Stdio üzerinden JSON-RPC 2.0, 11 standart araç ve deterministik patlama yarıçapı koruması |
-| Çok Dilli SDK'lar (Python, TypeScript/Node.js, PHP, Go) | `COMPLETE` | Python sıfır zorunlu dış bağımlılık; CLI-IPC ve HTTP çift taşıma desteği |
-| Dağıtık Saga & Telafi İşlemleri (`tx begin/compensate/commit/abort`) | `PARTIAL` | `http`, `file_delete` ve `sql` telafi adımları desteklenir; çoklu düğüm dağıtık kilit konsensüsü (Raft/etcd) v0.1.0 kapsamı dışındadır |
-| PostgreSQL Mantıksal Anlık Görüntü & Meta Veri Adaptörü | `PARTIAL` | Arayüz ve protokol entegrasyonu hazırdır; canlı `pg_dump`/`pg_restore` ve `pgx/v5` çok düğümlü testler hedef PostgreSQL kurulumuna bağlıdır |
-| S3 Uyumlu Depolama & Object Lock (AWS S3, MinIO, R2) | `EXPERIMENTAL` | SigV4 HTTPS adaptörü ve `x-amz-object-lock-mode` başlık desteği mevcuttur; üretim öncesi hedef S3 sağlayıcısında uçtan uca doğrulama önerilir |
-| İkincil Rust Motor Uygulaması | `EXPERIMENTAL` | URE v1 tel ve depolama protokolü dilden bağımsız tanımlanmıştır; referans motor Go 1.24+ ile derlenir |
+| SDK'lar: Python, TypeScript/Node.js, Go | `COMPLETE` | Python sıfır zorunlu dış bağımlılık; CLI-IPC ve HTTP çift taşıma desteği |
+| PHP 8.1+ SDK | `PARTIAL` | Uygulama tam; PHPUnit yalnızca GitHub Actions üzerinde çalışır |
+| Dağıtık Saga & Telafi İşlemleri (`tx begin/compensate/commit/abort`) | `COMPLETE` | `http`, `file_delete` ve `sql` telafi adımları desteklenir; çoklu düğüm dağıtık kilit konsensüsü (Raft/etcd) v0.1.0 kapsamı dışındadır |
+| PostgreSQL Mantıksal Anlık Görüntü & Meta Veri Adaptörü | `PARTIAL` | Satırlar ve sıra (*sequence*) değerleri yedeklenir, tablo tanımları (DDL) yedeklenmez; testleri yalnızca CI'da PostgreSQL 16 ile çalışır |
+| S3 Uyumlu Depolama & Object Lock (AWS S3, MinIO, R2) | `PARTIAL` | SigV4 HTTPS adaptörü yalnızca sahte (*mock*) sunucuyla test edildi; üretim öncesi hedef S3 sağlayıcısında uçtan uca doğrulama önerilir |
+| İkincil Rust Motor Uygulaması | `PLANNED` | Henüz yok; URE v1 tel ve depolama protokolü dilden bağımsız tanımlanmıştır; referans motor Go 1.26+ ile derlenir |
 
 > [!NOTE]
-> Performans ölçüm değerleri uydurulmaz. Kendi donanımınızda doğrulanmış verim (MB/s), tekilleştirme oranı ve gecikme metriklerini almak için `go test -bench=. -benchmem ./...` komutunu çalıştırın.
+> Tek bir dizüstü bilgisayarda alınan ölçümler [README.md](README.md#reproducible-benchmarks) içindedir. Kendi donanımınızda doğrulanmış verim (MB/s), tekilleştirme oranı ve gecikme metriklerini almak için `go test -bench=. -benchmem ./...` komutunu çalıştırın.
 
 ---
 
@@ -164,10 +165,10 @@ URE geliştirme ilkesi gereği yalnızca uygulaması ve otomatik testleri buluna
 
 ### Kaynaktan Derleme (Sıfır-CGO Statik İkili Dosya)
 
-Go 1.24+ yüklü herhangi bir Windows, Linux veya macOS makinede harici C/C++ derleyicisi gerekmeden tek bir statik ikili dosya üretebilirsiniz:
+Go 1.26+ yüklü herhangi bir Windows, Linux veya macOS makinede harici C/C++ derleyicisi gerekmeden tek bir statik ikili dosya üretebilirsiniz:
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 # Linux / macOS
@@ -263,12 +264,12 @@ async function main(): Promise<void> {
   try {
     await engine.initialize();
     await engine.registerResource({
-      resourceId: "app-config",
+      id: "app-config",
       kind: "directory",
       path: "./config",
     });
 
-    const cp = await engine.checkpoint({ label: "deploy-oncesi", tags: { env: "staging" } });
+    const cp = await engine.checkpoint("deploy-oncesi", { tags: { env: "staging" } });
     const verification = await engine.verify(cp.id);
     if (!verification.valid) {
       throw new Error(`Bütünlük doğrulaması başarısız: ${cp.id}`);
@@ -299,12 +300,12 @@ $engine = new RecoveryEngine(storage: './.ure');
 try {
     $engine->initialize();
     $engine->registerResource(
-        resourceId: 'app-config',
+        id: 'app-config',
         kind: 'directory',
         path: './config',
     );
 
-    $tx = $engine->beginTransaction(label: 'schema-migration', idempotencyKey: 'mig-2026-01');
+    $tx = $engine->beginTransaction(label: 'schema-migration', idempotencyKey: 'mig-' . date('YmdHis'));
     try {
         // Değişiklikleri uygula...
         $tx->commit();
@@ -329,25 +330,34 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/universal-recovery-engine/ure/pkg/uresdk"
+	"github.com/ataliweb/ure/pkg/uresdk"
 )
 
 func main() {
 	ctx := context.Background()
-	client, err := uresdk.New(uresdk.Config{Storage: "./.ure"})
+
+	// Var olan çalışma alanı için: uresdk.OpenLocal(ctx, "./.ure")
+	// Uzak servis için: uresdk.NewHTTPClient("http://127.0.0.1:8420", token)
+	client, err := uresdk.InitLocal(ctx, uresdk.InitOptions{StorageDir: "./.ure"})
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer client.Close()
 
-	if err := client.Initialize(ctx); err != nil {
+	if _, err := client.RegisterResource(ctx, uresdk.Resource{ID: "app-config", Kind: "directory", Path: "./config"}); err != nil {
 		log.Fatal(err)
 	}
-	cp, err := client.Checkpoint(ctx, uresdk.CheckpointOptions{Label: "go-sdk-snapshot"})
+
+	chk, err := client.CreateCheckpoint(ctx, uresdk.CheckpointRequest{Label: "go-sdk-snapshot"})
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Checkpoint oluşturuldu:", cp.ID)
+
+	rep, err := client.Rehearse(ctx, uresdk.RehearseRequest{CheckpointID: chk.ID})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Checkpoint: %s | Prova geçti: %v | RTO: %d ms\n", chk.ID, rep.Passed, rep.MeasuredRTOMS)
 }
 ```
 
@@ -357,9 +367,9 @@ func main() {
 docker build -t ure:0.1.0 .
 docker run --rm -p 127.0.0.1:8420:8420 \
   -e URE_API_TOKEN="uretim-icin-guclu-bearer-token" \
+  -v ure_data:/data \
   -v "$(pwd)/data:/workspace/data" \
-  -v "$(pwd)/.ure:/workspace/.ure" \
-  ure:0.1.0 serve --addr 0.0.0.0:8420 --token-env URE_API_TOKEN
+  ure:0.1.0 serve --init --addr 0.0.0.0:8420 --token-env URE_API_TOKEN
 ```
 
 > [!TIP]

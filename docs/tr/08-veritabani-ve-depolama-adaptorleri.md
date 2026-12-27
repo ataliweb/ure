@@ -10,10 +10,10 @@
 
 | Adaptör Türü | Rol | Durum (`v0.1.0`) | Temel Garanti |
 |---|---|---|---|
-| Yerel Dosya Sistemi (`file`, `directory`) | Korunan kaynak + CAS deposu | `COMPLETE` | Aynı bölümde iki aşamalı atomik `rename`; kanonik yol ve izin koruması |
+| Yerel Dosya Sistemi (`file`, `directory`) | Korunan kaynak + CAS deposu | `COMPLETE` | Hedefin yanında atomik `rename`; kanonik yol ve izin koruması |
 | SQLite (`sqlite`) | Korunan kaynak + `metadata.db` | `COMPLETE` | `modernc.org/sqlite` (sıfır CGO), WAL modu, güvenli çevrimiçi anlık görüntü ve `PRAGMA integrity_check` |
-| PostgreSQL (`postgres`) | Korunan kaynak + çok düğümlü meta veri | `PARTIAL` | `pgx/v5` arayüzü ve mantıksal anlık görüntü; canlı doğrulama hedef PostgreSQL sunucusuna bağlı |
-| S3 Uyumlu Depo (`s3`) | Uzak CAS `ObjectStore` | `EXPERIMENTAL` | Saf SigV4 HTTPS (AWS S3, MinIO, Cloudflare R2, Ceph RGW) + `x-amz-object-lock-mode` başlıkları |
+| PostgreSQL (`postgres`) | Korunan kaynak + çok düğümlü meta veri | `PARTIAL` | `pgx/v5` ile satır ve sıra değeri yedeği (DDL yok); yalnızca CI'da PostgreSQL 16 ile test edilir |
+| S3 Uyumlu Depo (`s3`) | Uzak CAS `ObjectStore` | `PARTIAL` | Saf SigV4 HTTPS (AWS S3, MinIO, Cloudflare R2, Ceph RGW) + `x-amz-object-lock-mode` başlıkları |
 | Docker Hacimleri (*Volumes*) | Konteynerleştirilmiş çalışma alanları | `COMPLETE` | Bind-mount / named volume üzerinden izole çalışma alanı ve loopback HTTP servisi |
 
 ---
@@ -34,9 +34,8 @@ ure resource add --id single-cfg --kind file --path ./settings.toml
 ### Temel Özellikler
 - **Büyük Dosya Akışı:** FastCDC parçalama sabit `O(chunk_size)` tamponlarla akar; çok gigabaytlık dosyalar belleği taşırmaz.
 - **Meta Veri Koruma:** Dosya izinleri (`mode`) ve değişiklik zamanı (`mtime`) manifestte saklanır ve kurtarma sırasında geri uygulanır.
-- **Aynı Disk vs. Farklı Disk:**
-  - `.ure/staging/<op_id>/` ve hedef dizin **aynı dosya sistemindeyse** iki aşamalı `temp write -> fsync -> atomic rename` çalışır.
-  - Farklı bölümlerdeyse (*cross-volume*) URE, WAIJ günlüğü altında doğrulanmış kopyalama + güvenli geri alma uygular.
+- **Disk Yerleşimi:** Dosya önce hedefinin yanına kopyalanır, `fsync` edilir, sonra atomik olarak yeniden adlandırılır. `.ure` başka bir diskte olabilir; hedef diskte kopya kadar boş yer gerekir.
+- **`.ure` Hariç:** Kayıtlı dizin `.ure` klasörünü içerse bile yedeklenmez ve üzerine yazılmaz.
 - **Windows Kilitleme Notu:** Windows üzerinde çalışan uygulamalar açık dosyaları münhasıran kilitlediğinde değiştirme işlemi başarısız olabilir; kritik kurtarmalardan önce hedef servisin dosya tanıtıcılarını bırakması önerilir.
 
 ---
@@ -57,6 +56,8 @@ ure checkpoint create --label "sqlite-migrasyon-oncesi"
 # İzole prova ile PRAGMA integrity_check çalıştır
 ure recovery rehearsal <checkpoint-id> --health-sqlite ./data/siparis.db
 ```
+
+Kaynak veritabanı değiştirilmez. Başka bir süreç onu kilitli tutuyorsa checkpoint `ERR_IO` ile başarısız olur; ham dosya kopyalanmaz.
 
 ### Sağlık Kontrolü ve Şema Doğrulaması
 - Kurtarma veya prova sırasında veritabanı açılır ve **`PRAGMA integrity_check`** yürütülür.
@@ -83,14 +84,16 @@ ure resource add --id core-pg --kind postgres --path ./db-snapshots --dsn "$URE_
 ```
 
 ### Tasarım ve Dürüst Sınırlar
-- **Anlık Görüntü Yaklaşımı:** `repeatable-read` mantıksal anlık görüntü (*logical dump*) ve şema sürüm parmak izi hedeflenir.
-- **Meta Veri Deposu Olarak PostgreSQL:** Birden çok URE düğümünün ortak katalog paylaşması için `pgx/v5` tabanlı saf Go sürücüsü arayüzü mevcuttur (sıfır CGO).
+- **Anlık Görüntü Yaklaşımı:** `repeatable-read` görüntüyle tüm tabloların **satırları** (bölümlenmişler dahil) ve sıra (*sequence*) değerleri alınır; `pg_dump` ve `psql` gerekmez. Tablo tanımları alınmaz: şemayı değiştiren bir göçten sonra önce geri göçü (*down migration*) çalıştırın, sonra kurtarın. Geri yükleme tek işlemde yapılır; hata olursa veritabanı eski halinde kalır.
+- **Kapsam Dışı:** Tablo tanımları, indeksler, kısıtlar, roller, yetkiler, eklentiler, fonksiyonlar ve görünümler. Bunları göç betiklerinizde tutun.
+- **Biçim:** `ure-pg-logical-v2`. Önceki geliştirme sürümlerinin `v1` görüntüleri veri kaybedebildiği için reddedilir; yeni checkpoint alın.
+- **Meta Veri Deposu Olarak PostgreSQL:** `URE_POSTGRES_DSN` ile etkinleşir (`pgx/v5`, sıfır CGO). Kilit yalnızca aynı `.ure` dizinini kapsar; farklı sunucular birbirini beklemez.
 - **Sınır:** Çok büyük veritabanlarında (yüzlerce GB/TB) mantıksal döküm yerine WAL arşivlemeli fiziksel PITR araçlarıyla (`pgBackRest`, `WAL-G`) birlikte kullanılması ve mantıksal dökümün yalnızca yapılandırma/şema/küçük-orta tablolar için tercih edilmesi önerilir.
 - **Bağlantı Güvenliği:** URE, günlük ve denetim kayıtlarında `postgres://kullanici:***@host/...` şeklinde parola maskelemesi yapar.
 
 ---
 
-## 5. S3 Uyumlu Nesne Depolama ve Object Lock (`EXPERIMENTAL`)
+## 5. S3 Uyumlu Nesne Depolama ve Object Lock (`PARTIAL`)
 
 Uzak ve fidye yazılımına dayanıklı çoğaltma için AWS S3, **MinIO**, **Cloudflare R2** veya **Ceph RGW** ile uyumlu SigV4 HTTPS adaptörü tasarlanmıştır.
 
@@ -101,11 +104,13 @@ flowchart LR
     Bucket --> Lock["S3 Object Lock (x-amz-object-lock-mode: COMPLIANCE / GOVERNANCE)"]
 ```
 
+`URE_S3_ENDPOINT` ve `URE_S3_BUCKET` tanımlıysa bloklar `.ure/objects/` yerine kovaya yazılır. Manifestler, imzalar ve meta veri **yerelde kalır**; bunları ayrıca yedekleyin.
+
 ### Güvenli Object Lock Yapılandırması Önerisi
 - Kova oluşturulurken **Sürümleme (*Versioning*)** ve **Object Lock** etkin olmalıdır.
-- Yerel WORM saklama süresiyle (`--worm-hours`) uzak `x-amz-object-lock-mode` saklama tarihini hizalayın.
-- IAM / erişim anahtarına asla `s3:BypassGovernanceRetention` veya `s3:DeleteBucket` yetkisi vermeyin; yalnızca gerekli `PutObject`, `GetObject`, `HeadObject` ve `ListBucket` izinlerini tanımlayın.
-- S3 adaptörü `v0.1.0` sürümünde `EXPERIMENTAL` statüsündedir; üretim verisine güvenmeden önce hedef sağlayıcınızda (özellikle MinIO / R2 uyumluluk farkları açısından) tam PUT → GET → HEAD → Object Lock testi çalıştırın.
+- Yerel WORM saklama süresiyle (`--worm-hours`) uzak kilidi hizalamak için `URE_S3_OBJECT_LOCK_MODE` tanımlayın; URE yeniden kullanılan blokların kilidini de uzatır, kova reddederse checkpoint başarısız olur.
+- IAM / erişim anahtarına asla `s3:BypassGovernanceRetention` veya `s3:DeleteBucket` yetkisi vermeyin; yalnızca gerekli `PutObject`, `GetObject`, `ListBucket` ve Object Lock için `PutObjectRetention`, `GetObjectRetention` izinlerini tanımlayın.
+- S3 adaptörü yalnızca sahte sunucuyla test edildi (`PARTIAL`); üretim verisine güvenmeden önce hedef sağlayıcınızda (özellikle MinIO / R2 uyumluluk farkları açısından) tam PUT → GET → HEAD → Object Lock testi çalıştırın.
 
 ---
 
@@ -124,15 +129,16 @@ services:
     ports:
       - "127.0.0.1:8420:8420"
     environment:
-      URE_STORAGE: /workspace/.ure
+      URE_STORAGE: /data/.ure
       URE_API_TOKEN: ${URE_API_TOKEN}
       URE_PASSPHRASE: ${URE_PASSPHRASE}
     volumes:
-      - ure_store:/workspace/.ure
+      - ure_store:/data
       - ./config:/workspace/config
       - ./data:/workspace/data
     command:
       - serve
+      - --init
       - --addr
       - 0.0.0.0:8420
       - --token-env
@@ -147,15 +153,12 @@ volumes:
   ure_store:
 ```
 
-> [!IMPORTANT]
-> **Performans ve Atomiklik İpucu:** `ure_store` hacmi ile korunan `./config` veya `./data` bind-mount'u konteyner içinde farklı dosya sistemi sınırlarında (*cross-mount*) yer alırsa WAIJ atomik değiştirmesi kopyalama moduna geçer. Mümkünse `.ure` dizinini korunan veriyle aynı üst hacim altında bağlayın.
-
 ### Konteyner İçinde Tek Seferlik Komut Çalıştırma
 
 ```bash
-docker compose exec ure ure --storage /workspace/.ure checkpoint create --label "docker-yedek"
-docker compose exec ure ure --storage /workspace/.ure status --json
-docker compose exec ure ure --storage /workspace/.ure audit verify
+docker compose exec ure ure checkpoint create --label "docker-yedek"
+docker compose exec ure ure status --json
+docker compose exec ure ure audit verify
 ```
 
 ---

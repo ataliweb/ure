@@ -17,7 +17,7 @@ Because URE uses pure-Go `modernc.org/sqlite` (zero-CGO), no system `sqlite3` CL
 
 When capturing a `--kind sqlite` resource:
 1. URE opens a consistent online snapshot connection rather than blindly reading uncoordinated `-wal`/`-shm` segments.
-2. Materializes a self-contained, consistent snapshot image (e.g., `VACUUM INTO` / WAL-safe checkpointed snapshot).
+2. Materializes a self-contained, consistent snapshot image with `VACUUM INTO`. The journal mode of your database is not changed.
 3. Feeds that consistent image through the standard FastCDC + Zstandard + optional Envelope AEAD pipeline—meaning unchanged SQLite B-tree pages deduplicate heavily across consecutive checkpoints!
 
 ## Verification, Rehearsal & Health Probes
@@ -37,9 +37,10 @@ If `PRAGMA integrity_check` returns anything other than `ok`, recovery rolls bac
 ## Best Practices for SQLite Workloads
 
 1. **Close Active Writers Before Restore**: On Windows especially (and on Linux when apps cache prepared statements or WAL file descriptors across unlink/rename), stop or quiesce the application before running `ure recovery execute`.
-2. **Avoid Stale Sidecar Files**: When swapping a consistent snapshot back into `./data/app.db`, stale `./data/app.db-wal` and `./data/app.db-shm` files from the *broken* pre-restore state must not replay onto the restored database image. Quiesce writers cleanly and verify with `--health-sqlite`.
+2. **Sidecar Files**: URE moves `-wal`, `-shm` and `-journal` files of the replaced database out of the way together with it, and puts them back on rollback. An application that still has the old file open keeps writing to it, so stop it first.
 3. **Combine With Config Checkpoints**: Register both `./config` and `./data/app.db` in the same URE workspace so a single checkpoint captures coherent config + schema state together.
-4. **Honest Limits**: For multi-gigabyte, high-TPS SQLite deployments requiring continuous sub-second PITR streaming, pair URE release/migration checkpoints with dedicated WAL streaming tools (see [Non-Goals](../01-overview/non-goals.md)).
+4. **Locked Databases**: If another process holds the database exclusively, the checkpoint fails with `ERR_IO`. There is no fallback to copying the raw file.
+5. **Honest Limits**: For multi-gigabyte, high-TPS SQLite deployments requiring continuous sub-second PITR streaming, pair URE release/migration checkpoints with dedicated WAL streaming tools (see [Non-Goals](../01-overview/non-goals.md)).
 
 ## Related Example
 

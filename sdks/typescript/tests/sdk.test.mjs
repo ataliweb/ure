@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -27,6 +28,7 @@ const {
   UrePolicyError,
   UreValidationError,
   errorForExitCode,
+  resolveBinaryPath,
 } = await import(sdkEntry);
 
 function findUreBinary() {
@@ -123,13 +125,19 @@ function createMockServer(token) {
         return send(201, rec);
       }
     }
+    if (route === "/v1/checkpoints/prune" && method === "POST") {
+      return send(200, { dry_run: body.dry_run, kept: 1, pruned: [], protected: {} });
+    }
+    if (route === "/v1/doctor" && method === "POST") {
+      return send(200, { healthy: false, healed: body.heal, findings: [] });
+    }
     if (route.startsWith("/v1/checkpoints/")) {
       const parts = route.slice("/v1/checkpoints/".length).split("/");
       const id = decodeURIComponent(parts[0]);
       if (parts.length === 1) {
         if (method === "GET") {
           const rec = state.checkpoints.get(id);
-          return rec ? send(200, rec) : send(404, { error: "missing", exit_code: 3 });
+          return rec ? send(200, { record: rec, manifest: { files: [] } }) : send(404, { error: "missing", exit_code: 3 });
         }
         if (method === "DELETE") {
           return state.checkpoints.delete(id)
@@ -162,8 +170,15 @@ function createMockServer(token) {
       return send(200, {
         checkpoint_id: body.checkpoint_id,
         requires_approval: true,
-        actions: [{ path: "config.json", action: "restore" }],
-        conflicts: [],
+        policy_allowed: false,
+        policy_reason: "approval required",
+        diff: {
+          added: [{ rel_path: "new.txt" }],
+          modified: [{ rel_path: "config.json" }],
+          deleted: [],
+          entropy_delta: 0.5,
+          immutable_violations: ["config.json"],
+        },
       });
     }
     if (route === "/v1/recovery/execute" && method === "POST") {
@@ -188,6 +203,9 @@ function createMockServer(token) {
         return send(200, { transactions: [...state.transactions.values()] });
       }
       if (method === "POST") {
+        const key = body.idempotency_key;
+        const old = [...state.transactions.values()].find((t) => key && t.idempotency_key === key);
+        if (old) return send(201, old);
         state.txSeq += 1;
         const id = `tx-${String(state.txSeq).padStart(4, "0")}`;
         const rec = {
@@ -304,6 +322,13 @@ describe("URE TypeScript/Node.js SDK (REST v1 protocol)", () => {
 
       const plan = await engine.planRecovery(chk.id);
       assert.equal(plan.requiresApproval, true);
+      assert.equal(plan.policyAllowed, false);
+      assert.deepEqual(plan.actions, [
+        { action: "delete", path: "new.txt" },
+        { action: "restore", path: "config.json" },
+      ]);
+      assert.deepEqual(plan.conflicts, ["config.json"]);
+      assert.equal(plan.entropyDelta, 0.5);
 
       const rec = await engine.recover(chk.id, {
         approve: true,
@@ -380,6 +405,144 @@ describe("URE TypeScript/Node.js SDK (REST v1 protocol)", () => {
       assert.equal((await engine.listTransactions()).length, 3);
     } finally {
       await engine.close();
+    }
+  });
+
+  it("refuses a finished transaction and an unconfirmed delete", async () => {
+    const engine = new RecoveryEngine({ storage: storageDir, endpoint, apiToken: token });
+    const options = { idempotencyKey: "again" };
+    await assert.rejects(engine.withTransaction("t", async () => { throw new Error("boom"); }, options), /boom/);
+    let ran = false;
+    await assert.rejects(engine.withTransaction("t", async () => { ran = true; }, options), UreValidationError);
+    assert.equal(ran, false);
+
+    const before = state.requests.length;
+    await assert.rejects(engine.deleteCheckpoint("chk-1", { yes: false }), UreValidationError);
+    await assert.rejects(engine.setPolicy({ immutable_globs: "*.pem" }), UreValidationError);
+    assert.equal(state.requests.length, before);
+    assert.equal((await engine.prune({ dryRun: true })).dry_run, true);
+    assert.equal((await engine.doctor({ heal: true })).healed, true);
+    await engine.checkpoint("part", { resourceIds: ["a"] });
+    assert.deepEqual(state.requests.at(-1).body.resource_ids, ["a"]);
+  });
+
+  it("applies the engine's rules in AgentSandbox", async () => {
+    const engine = new RecoveryEngine({ storage: storageDir, endpoint, apiToken: token });
+    const blocked = async (diff, options) => {
+      state.diffOverride = { modified: [], entropy_delta: 0.1, ...diff };
+      try {
+        await new AgentSandbox(engine, options).run("g", async () => undefined);
+        return false;
+      } catch (err) {
+        assert.ok(err instanceof UrePolicyError, String(err));
+        return true;
+      } finally {
+        state.diffOverride = null;
+      }
+    };
+    for (const [file, glob, expected] of [
+      ["sub/x.env", "x.env", true],
+      ["sub/.env", ".env*", true],
+      ["a.txt", "**/a.txt", true],
+      ["x/y/a.txt", "**/a.txt", true],
+      ["secrets/a/b", "secrets/**", true],
+      ["secrets/a/b", "secrets/*", false],
+      ["src/node_modules/p/i.js", "**/node_modules/**", true],
+      ["k1.pem", "k[0-9].pem", true],
+      ["kx.pem", "k[^0-9].pem", true],
+      ["k1.pem", "k[^0-9].pem", false],
+      ["a+b.txt", "a+?.txt", true],
+      ["notes.txt", "", false],
+    ]) {
+      const got = await blocked({ modified: [{ rel_path: file }] }, { denyGlobs: [glob] });
+      assert.equal(got, expected, `${file} ${glob}`);
+    }
+    assert.equal(await blocked({ max_file_entropy_delta: 7.7 }, { maxEntropyDelta: 1 }), true);
+    assert.equal(await blocked({ immutable_violations: ["a"] }, {}), true);
+  });
+
+  it("keeps the report of a failed HTTP operation", async () => {
+    const engine = new RecoveryEngine({ storage: storageDir, endpoint, apiToken: token });
+    state.forcedError = {
+      status: 502,
+      payload: {
+        report: { op_id: "rec-1", rolled_back: true },
+        error: { code: "ERR_HEALTH_CHECK_FAILED", message: "down", exit_code: 6 },
+      },
+    };
+    await assert.rejects(engine.recover("chk-1"), (err) => err.details.report.rolled_back === true);
+    state.forcedError = { status: 422, payload: { valid: false, broken_seq: 3, failure_desc: "hash mismatch" } };
+    await assert.rejects(
+      engine.verifyAudit(),
+      (err) => err instanceof UreIntegrityError && err.message === "hash mismatch" && err.details.broken_seq === 3,
+    );
+  });
+
+  it("reports lost connections and timeouts as UreError", async () => {
+    let calls = 0;
+    const srv = net.createServer((socket) => {
+      socket.on("error", () => {}).resume();
+      calls += 1;
+      // First a response that breaks off in the middle, then none at all.
+      if (calls === 1) socket.once("data", () => socket.end("HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n{"));
+    });
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const engine = new RecoveryEngine({
+      storage: storageDir,
+      endpoint: `http://127.0.0.1:${srv.address().port}`,
+      apiToken: token,
+      timeoutMs: 300,
+    });
+    try {
+      await assert.rejects(engine.status(), (err) => err instanceof UreError && /failed/.test(err.message));
+      await assert.rejects(engine.status(), (err) => err instanceof UreError && /timed out/.test(err.message));
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+
+  it("builds CLI arguments and accepts an unhealthy doctor report", async () => {
+    const calls = [];
+    let answer = async () => ({});
+    const engine = new RecoveryEngine({}, {
+      mode: "cli",
+      requestCli: (args) => (calls.push(args), answer()),
+      close: async () => {},
+    });
+    await engine.setPolicy({ require_approval: true, retain_count: 5, immutable_globs: [], updated_at: "x" });
+    await engine.setPolicy({ immutable_globs: ["*.pem"], retain_count: null });
+    await engine.prune({ dryRun: true });
+    await engine.prune();
+    await engine.checkpoint("part", { resourceIds: ["a", "b"] });
+    await assert.rejects(engine.setPolicy({ require_aproval: true }), UreValidationError);
+    assert.deepEqual(calls, [
+      ["policy", "set", "--require-approval=true", "--retain-count=5", "--clear-immutable-globs"],
+      ["policy", "set", "--immutable-glob", "*.pem"],
+      ["checkpoint", "prune", "--dry-run"],
+      ["checkpoint", "prune", "--yes"],
+      ["checkpoint", "create", "--label", "part", "--resource", "a", "--resource", "b"],
+    ]);
+
+    const fail = (details) => async () => { throw errorForExitCode(1, "x", { details }); };
+    answer = fail({ healthy: false, healed: true, findings: [] });
+    assert.equal((await engine.doctor({ heal: true })).healthy, false);
+    answer = fail({ error: { code: "ERR_IO" } });
+    await assert.rejects(engine.doctor(), UreError);
+  });
+
+  it("finds a binary in the current directory and without .exe", async () => {
+    const win = process.platform === "win32";
+    const file = path.join(await realpath(tmpDir), win ? "ure-test.exe" : "ure-test");
+    await writeFile(file, "");
+    const before = process.cwd();
+    process.chdir(path.dirname(file));
+    try {
+      assert.equal(await resolveBinaryPath("ure-test"), file);
+      assert.equal(await resolveBinaryPath(`./${path.basename(file)}`), file);
+      // A directory is not a binary.
+      await assert.rejects(resolveBinaryPath(storageDir), UreValidationError);
+    } finally {
+      process.chdir(before);
     }
   });
 

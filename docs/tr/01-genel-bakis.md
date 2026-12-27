@@ -38,7 +38,7 @@ URE kullanmak için hesap açmanıza, lisans sunucusuna bağlanmanıza veya tele
 İster Python, ister TypeScript/Node.js, ister PHP 8.1+, ister Go, ister doğrudan CLI veya HTTP API kullanın; tüm istemciler aynı **URE v1** sözleşmesini ve aynı hata/çıkış kodu taksonomisini paylaşır. Bir geliştirici 10 satırdan kısa kodla checkpoint alabilir, doğrulayabilir ve güvenli işlem bloğu açabilir.
 
 ### 6. Dürüst Dağıtık Sistem Garantileri
-URE pazarlama dili kullanmaz. Aynı dosya sistemi üzerindeki atomik `rename` garantisini, farklı bölümler (*cross-volume*) arasındaki kopyalama davranışını, veritabanı mantıksal anlık görüntü sınırlarını ve dış API yan etkileri için Saga telafi zorunluluğunu açıkça belgeler.
+URE pazarlama dili kullanmaz. Atomik `rename` garantisinin dosya başına olduğunu, tüm kurtarma için olmadığını, veritabanı mantıksal anlık görüntü sınırlarını ve dış API yan etkileri için Saga telafi zorunluluğunu açıkça belgeler.
 
 ---
 
@@ -47,7 +47,7 @@ URE pazarlama dili kullanmaz. Aynı dosya sistemi üzerindeki atomik `rename` ga
 | Senaryo | Sorun | URE Çözümü |
 |---|---|---|
 | **Uygulama Yükseltmesi ve Dağıtım** | Sürüm geçişinde yapılandırma ve yerel veri uyumsuzluğu nedeniyle kesinti yaşanması | Dağıtım öncesi imzalı checkpoint, `--health-http` doğrulamalı kurtarma; sağlık kontrolü düşerse otomatik geri alma (`exit 6`) |
-| **Veritabanı Şema Geçişleri** | Yarım kalan SQLite veya PostgreSQL migrasyonlarının veriyi tutarsız bırakması | SQLite çevrimiçi anlık görüntü + `PRAGMA integrity_check` provası, PostgreSQL mantıksal anlık görüntü ve şema parmak izi |
+| **Veritabanı Şema Geçişleri** | Yarım kalan SQLite veya PostgreSQL migrasyonlarının veriyi tutarsız bırakması | SQLite çevrimiçi anlık görüntü + `PRAGMA integrity_check` provası, PostgreSQL için satır yedeği (tablo tanımları dahil değildir) |
 | **Otonom Yapay Zeka Kodlama Ajanları** | Ajanların `.env` dosyalarına dokunması, kritik modülleri silmesi veya hatalı refaktör üretmesi | `ure mcp serve` ile kontrollü araç erişimi ve `ure agent guard` ile `--deny-glob`, `--max-deleted`, `ΔH` entropi kalkanı |
 | **CI/CD ve Otomatik Kalite Kapıları** | Yedeklerin hiç test edilmeden yalnızca arşivlenmesi | Her gece veya dağıtım öncesi `ure recovery rehearsal` çalıştırarak RTO sertifikası ve doğrulama raporu üretme |
 | **Fidye Yazılımı (*Ransomware*) Savunması** | Zararlı yazılımın dosyaları yüksek entropili veriye dönüştürüp yedekleri silmesi | `--worm-hours` saklama kilidi, `max-entropy-delta` eşiği, değiştirilemez glob koruması ve S3 Object Lock çoğaltması |
@@ -74,17 +74,18 @@ Mühendislik şeffaflığı gereği aşağıdaki teknik sınırların üretim ta
 ```mermaid
 flowchart TD
     Action["Kurtarma Kapsamındaki İşlem"] --> Type{"Kaynak Türü Nedir?"}
-    Type -->|"Aynı Dosya Sistemi"| SameFS["İki Aşamalı Staging + Atomik Rename (En Güçlü Garanti)"]
-    Type -->|"Farklı Disk / Mount Noktası"| CrossFS["WAIJ Günlüklü Kopyalama + Doğrulama + Geri Alma (Yüksek Garanti, Sıfır-Anlık Değil)"]
+    Type -->|"Yerel Dosyalar"| SameFS["Hedefin Yanına Kopya + Atomik Rename (Dosya Başına Atomik, Bütünü Günlüklü)"]
     Type -->|"SQLite / PostgreSQL"| DB["Anlık Görüntü Tutarlılığı (VACUUM INTO / Mantıksal Dump; Eşzamanlı Yazmalar İçin Kesinti Penceresi Planlayın)"]
     Type -->|"Harici HTTP / E-posta / Ödeme"| Ext["ACID Rollback Yok → Dağıtık Saga & İdempotent Telafi Zorunlu"]
 ```
 
-- **Çapraz Bölüm (*Cross-Volume*) Sınırı:** `.ure/staging` dizini ile korunan hedef farklı fiziksel disklerde veya dosya sistemlerinde ise işletim sistemi çekirdeği tek sistem çağrısıyla `rename()` yapamaz. URE bu durumda WAIJ günlüğüyle güvenli kopyalama ve geri alma yolunu izler; ancak en yüksek atomiklik için `.ure` dizinini hedef kaynaklarla aynı bölümde tutmanız önerilir.
+- **Dosya Başına Atomiklik:** Her dosya hedefinin yanına kopyalanıp `rename` ile yerine konur; `.ure` başka bir diskte olabilir. Çok dosyalı bir kurtarma tek bir atomik adım değildir: kısa süre eski ve yeni dosyalar bir arada görülebilir. Yarıda kalırsa `ure doctor --heal` geri alır.
+- **Yedeklenmeyenler:** Boş dizinler, dizin izinleri, Windows ACL'leri, genişletilmiş öznitelikler ve sabit bağlantılar (*hard link*).
+- **Değişmemiş Dosya Kısayolu:** `--parent` ile boyutu ve değişiklik zamanı aynı kalan dosya yeniden okunmaz. İçeriği değiştirip zamanı eski haline getiren araçlar varsa `--parent` kullanmayın.
 - **Windows Dosya Kilitleme Davranışı:** Windows üzerinde başka bir sürecin açık tuttuğu dosya/SQLite bağlantıları atomik değiştirme sırasında kilit hatasına (`sharing violation`) yol açabilir. Kurtarma öncesinde hedef dosyaları tutan uygulama süreçlerinin durdurulması veya kontrollü yeniden başlatılması gerekir.
 - **Aynı Makinedeki Root / SYSTEM Tehdidi:** URE'nin WORM kilidi normal kullanıcı ve ajan süreçlerine karşı mantıksal silme koruması sağlar; ancak işletim sisteminde tam yönetici yetkisi ele geçirilmişse yerel `.ure` dizini risk altındadır. Gerçek felaket izolasyonu için uzak S3 Object Lock çoğaltması uygulanmalıdır.
 - **Çok Düğümlü Kilitlenme:** `workspace.lock` yerel dosya tabanlı özel kilit sağlar. Birden çok sunucunun aynı çalışma alanına eşzamanlı yazacağı dağıtık ortamlarda harici koordinasyon ve PostgreSQL meta veri arka ucu gerekir.
-- **Ölçüm Şeffaflığı:** URE dokümantasyonunda sentetik veya tahmini performans sayıları sunulmaz. Gerçek donanım değerlerinizi her zaman kendi ortamınızda `go test -bench=. -benchmem ./...` ve `ure recovery rehearsal` ile ölçün.
+- **Ölçüm Şeffaflığı:** README'deki sayılar tek bir dizüstü bilgisayardan alınmıştır. Gerçek donanım değerlerinizi her zaman kendi ortamınızda `go test -bench=. -benchmem ./...` ve `ure recovery rehearsal` ile ölçün.
 
 ---
 

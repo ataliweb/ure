@@ -22,7 +22,6 @@ $configFile = __DIR__ . '/config/app.json';
 
 $engine = new RecoveryEngine(
     storage: $storage,
-    binary: 'ure',
 );
 
 try {
@@ -31,7 +30,7 @@ try {
         id: 'php-config',
         kind: 'directory',
         path: __DIR__ . '/config',
-        excludes: ['*.cache', '*.tmp'],
+        exclude: ['*.cache', '*.tmp'],
     );
 
     $tx = $engine->beginTransaction(
@@ -71,4 +70,4 @@ try {
 
 ## Production Tip
 
-Under PHP-FPM, prefer running `ure serve --addr 127.0.0.1:8420` as a separate OS user and connecting the PHP SDK over HTTP mode (`baseUrl`, `token`) so web worker processes do not hold direct file ownership over `.ure/keys/ed25519.key`.
+Under PHP-FPM, prefer running `ure serve --addr 127.0.0.1:8420` as a separate OS user and connecting the PHP SDK over HTTP mode (`endpoint`, `apiToken`) so web worker processes do not hold direct file ownership over `.ure/keys/ed25519.key`.

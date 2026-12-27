@@ -18,7 +18,7 @@ final class HttpTransport implements TransportInterface
         string $endpoint,
         private readonly string $storage = './.ure',
         private readonly ?string $apiToken = null,
-        private readonly float $timeoutSeconds = 60.0,
+        private readonly float $timeoutSeconds = 3600.0,
     ) {
         $scheme = strtolower((string) parse_url($endpoint, PHP_URL_SCHEME));
         $host = parse_url($endpoint, PHP_URL_HOST);
@@ -93,7 +93,7 @@ final class HttpTransport implements TransportInterface
 
         $payload = null;
         if ($body !== null) {
-            $payload = json_encode($body, JSON_THROW_ON_ERROR);
+            $payload = json_encode($body === [] ? new \stdClass() : $body, JSON_THROW_ON_ERROR);
             $headers[] = 'Content-Type: application/json';
         }
 

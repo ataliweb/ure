@@ -30,8 +30,8 @@ import json, sys
 
 report = json.loads(sys.argv[1])
 budget = int(sys.argv[2])
-duration = int(report.get("duration_ms", 0))
-valid = bool(report.get("valid", False))
+duration = int(report["measured_rto_ms"])
+valid = report["passed"]
 
 if not valid:
     raise SystemExit("FAIL: Rehearsal reported invalid integrity/state!")
@@ -42,7 +42,7 @@ print(f"PASS: Rehearsal verified in {duration}ms (budget: {budget}ms)")
 EOF
 ```
 
-*(Inspect the exact key ordering of `ure checkpoint list --json` and `ure recovery rehearsal --json` on your installed `ure` version; fields follow the v1 JSON schema.)*
+`ure checkpoint list` returns the newest checkpoint first.
 
 ## Inspecting Restored Files Manually
 

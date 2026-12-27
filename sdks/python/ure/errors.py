@@ -102,6 +102,7 @@ _HTTP_STATUS_MAP: dict[int, type[UreError]] = {
     404: UreNotFoundError,
     409: UreLockError,
     422: UreIntegrityError,
+    423: UreLockError,
     428: UrePolicyError,
     429: UrePolicyError,
     502: UreHealthCheckError,
@@ -148,7 +149,7 @@ def error_for_http_response(status: int, payload: Any, fallback_text: str = "") 
                 code = str(err["code"])
             if isinstance(err.get("exit_code"), int):
                 exit_code = err["exit_code"]
-            details = err.get("details")
+            details = err.get("details") or payload
         elif isinstance(err, str):
             message = err
             if payload.get("code") is not None:
@@ -157,13 +158,12 @@ def error_for_http_response(status: int, payload: Any, fallback_text: str = "") 
                 exit_code = payload["exit_code"]
             details = payload.get("details")
         else:
-            if payload.get("message"):
-                message = str(payload["message"])
+            message = str(payload.get("message") or payload.get("failure_desc") or message)
             if payload.get("code") is not None:
                 code = str(payload["code"])
             if isinstance(payload.get("exit_code"), int):
                 exit_code = payload["exit_code"]
-            details = payload.get("details")
+            details = payload.get("details") or payload
 
     if exit_code is not None and exit_code in _EXIT_CODE_MAP:
         return error_for_exit_code(

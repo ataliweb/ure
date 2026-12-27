@@ -19,16 +19,16 @@ Never forget the metadata and key material required to restore from cold storage
 | --- | --- | --- |
 | `objects/` (CAS blobs) | S3-compatible bucket with Object Lock | Immutable; sync incrementally |
 | `manifests/*.json` & `.sig` | Same S3-compatible bucket | Needed to locate chunks and prove integrity |
-| `metadata.db` | Consistent SQLite snapshot (or rebuild index from manifests) | Export via `sqlite` safe backup—never raw `cp` while writing |
-| `config.json` | Encrypted config store / S3 vault | Records `hash`, `cipher`, `compression`, policy |
-| `audit_log` exports | Separate SIEM / append-only log bucket (`ure audit export`) | Anchors head hash off-host |
+| `metadata.db` | Consistent SQLite snapshot | **Required**: checkpoints cannot be listed or restored without it, and there is no command to rebuild it from manifests. Copy it while no `ure` process runs, or use an SQLite backup tool |
+| `config.json` | Encrypted config store / S3 vault | **Required**: `hash`, `cipher`, `compression`, key salt and key check |
+| `audit` exports | Separate SIEM / append-only log bucket (`ure audit export`) | Anchors head hash off-host |
 | `ed25519.pub` | Public repo / release trust store | Safe to replicate broadly |
 | `ed25519.key` & KEK (`URE_PASSPHRASE` / master key file) | **Separate offline vault / KMS** | **NEVER** store alongside the encrypted CAS bucket! |
 
 ## Pruning Cadence
 
 1. Run `ure gc --dry-run` weekly to track reclaimable unreferenced chunk volume.
-2. Delete only expired, unlocked checkpoints via `ure checkpoint delete <id> --yes`.
+2. Apply the retention policy: `ure checkpoint prune --dry-run`, then `--yes`.
 3. Execute `ure gc` during low-traffic maintenance windows.
 
 ## See Also

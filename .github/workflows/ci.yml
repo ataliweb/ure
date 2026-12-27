@@ -26,7 +26,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: "go.mod"
+          go-version: "1.26.x"
+          check-latest: true
           cache: true
 
       - name: Format check
@@ -65,6 +66,37 @@ jobs:
           name: ure-bin-${{ matrix.os }}
           path: bin/ure*
           retention-days: 1
+
+  postgres:
+    name: PostgreSQL adapter (live server)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ure
+          POSTGRES_PASSWORD: ure
+          POSTGRES_DB: ure
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ure"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache: true
+
+      - name: Snapshot and restore against a real database
+        env:
+          URE_TEST_POSTGRES_DSN: postgres://ure:ure@127.0.0.1:5432/ure?sslmode=disable
+        # One package at a time: both use the same database.
+        run: go test -count=1 -p 1 -v ./internal/meta/ ./internal/resource/
 
   python-sdk:
     name: Python SDK (${{ matrix.os }} / py${{ matrix.python-version }})
@@ -129,7 +161,7 @@ jobs:
         if: matrix.node-version == '20'
         working-directory: sdks/typescript
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run build
 
       - name: Run Node.js SDK tests
@@ -137,10 +169,11 @@ jobs:
         run: |
           ext=""
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
-          URE_BINARY="$PWD/bin/ure${ext}" node --test sdks/typescript/tests/sdk.test.mjs
+          URE_BINARY="$PWD/bin/ure${ext}" npm --prefix sdks/typescript test
 
   php-sdk:
     name: PHP SDK (php${{ matrix.php-version }})
+    needs: go-core
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -153,10 +186,18 @@ jobs:
         with:
           php-version: ${{ matrix.php-version }}
           extensions: json, curl
-          tools: composer, phpunit
+          tools: composer
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ure-bin-ubuntu-latest
+          path: bin
+
+      - run: chmod +x bin/ure
 
       - name: Lint PHP syntax
-        run: find sdks/php examples/php_transactional_deploy -name '*.php' -exec php -l {} +
+        # One file per call: PHP before 8.3 checks only the first file it is given.
+        run: find sdks/php examples/php_transactional_deploy -name '*.php' -print0 | xargs -0 -n1 php -l
 
       - name: Validate composer.json
         working-directory: sdks/php
@@ -164,7 +205,12 @@ jobs:
 
       - name: Run PHP SDK unit tests
         working-directory: sdks/php
-        run: phpunit tests/RecoveryEngineTest.php
+        run: |
+          composer install --no-interaction --no-progress
+          URE_BINARY="$GITHUB_WORKSPACE/bin/ure" vendor/bin/phpunit
+
+      - name: Run the PHP example
+        run: URE_BINARY="$PWD/bin/ure" php examples/php_transactional_deploy/demo.php
 
   docker-build:
     name: Docker Build Smoke Test
@@ -189,3 +235,13 @@ jobs:
 
       - name: Verify non-root binary executes
         run: docker run --rm --entrypoint /usr/local/bin/ure ure:ci version
+
+      - name: Default command starts a healthy server on an empty volume
+        run: |
+          docker run -d --name ure -p 8420:8420 ure:ci
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8420/v1/healthz && exit 0
+            sleep 1
+          done
+          docker logs ure
+          exit 1

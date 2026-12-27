@@ -34,15 +34,15 @@ flowchart LR
 
 ```bash
 # Temel izole prova (JSON çıktısı)
-ure recovery rehearsal cp_01JXYZ... --json
+ure recovery rehearsal chk-20261227T002500Z-a1b2c3d4 --json
 
 # SQLite bütünlük ve HTTP sağlık kontrolüyle prova
-ure recovery rehearsal cp_01JXYZ... \
+ure recovery rehearsal chk-20261227T002500Z-a1b2c3d4 \
   --health-sqlite ./data/orders.db \
   --health-http http://127.0.0.1:8080/healthz
 
 # Başarısızlığı manuel incelemek için kum havuzunu sakla
-ure recovery rehearsal cp_01JXYZ... --keep-sandbox
+ure recovery rehearsal chk-20261227T002500Z-a1b2c3d4 --keep-sandbox
 ```
 
 HTTP REST v1 üzerinden çalıştırmak için:
@@ -51,7 +51,7 @@ HTTP REST v1 üzerinden çalıştırmak için:
 curl -s -X POST http://127.0.0.1:8420/v1/recovery/rehearsal \
   -H "Authorization: Bearer ${URE_API_TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{"checkpoint_id":"cp_01JXYZ..."}'
+  -d '{"checkpoint_id":"chk-20261227T002500Z-a1b2c3d4"}'
 ```
 
 ### RTO ve RPO Nasıl Hesaplanır ve Yorumlanır?
@@ -69,9 +69,9 @@ curl -s -X POST http://127.0.0.1:8420/v1/recovery/rehearsal \
 set -euo pipefail
 
 LATEST_CP=$(ure --json checkpoint list | jq -r '.[0].id')
-REPORT=$(ure --json recovery rehearsal "${LATEST_CP}")
-VALID=$(echo "${REPORT}" | jq -r '.valid')
-RTO_MS=$(echo "${REPORT}" | jq -r '.rto_ms')
+REPORT=$(ure --json recovery rehearsal "${LATEST_CP}") || true   # sonucu aşağıda raporla
+VALID=$(echo "${REPORT}" | jq -r '.passed')
+RTO_MS=$(echo "${REPORT}" | jq -r '.measured_rto_ms')
 
 if [ "${VALID}" != "true" ]; then
   echo "KRİTİK: En güncel checkpoint (${LATEST_CP}) provadan geçemedi!" >&2
@@ -118,7 +118,7 @@ sequenceDiagram
 
 ### İdempotency Anahtarı (*Idempotency Key*)
 
-Ağ zaman aşımı veya süreç yeniden başlatması nedeniyle aynı `tx begin` veya telafi isteği birden fazla kez tetiklenebilir. `--idempotency-key` kullanımı sayesinde çift işlem oluşturulması ve aynı telafinin tehlikeli yan etki yaratması önlenir.
+Ağ zaman aşımı veya süreç yeniden başlatması nedeniyle aynı `tx begin` veya telafi isteği birden fazla kez tetiklenebilir. `--idempotency-key` kullanımı sayesinde açık bir işlem için ikinci bir işlem oluşturulmaz. **Her yeni denemede yeni anahtar kullanın:** bitmiş bir işlemin anahtarı reddedilir (`exit 2`).
 
 ### CLI ile Tam Saga Örneği
 
@@ -126,7 +126,7 @@ Ağ zaman aşımı veya süreç yeniden başlatması nedeniyle aynı `tx begin` 
 # 1. İşlemi başlat (otomatik taban checkpoint alınır)
 TX_ID=$(ure --json tx begin \
   --label "odeme-yapilandirma-gecisi" \
-  --idempotency-key "mig-2026-12-27-01" | jq -r '.id')
+  --idempotency-key "mig-$(date +%Y%m%d-%H%M%S)" | jq -r '.id')
 
 # 2. Telafi adımlarını kaydet (çalışma sırası kaydedilenin TERSİ olacaktır: LIFO)
 ure tx compensate "${TX_ID}" \
@@ -144,8 +144,8 @@ ure tx compensate "${TX_ID}" \
 ure tx compensate "${TX_ID}" \
   --name "flag-tablosu-geri-al" \
   --kind sql \
-  --target "./data/app.db" \
-  --payload '{"sql":"UPDATE flags SET enabled = 0 WHERE name = '\''new_checkout'\'';"}'
+  --target "sqlite:./data/app.db" \
+  --payload "UPDATE flags SET enabled = 0 WHERE name = 'new_checkout'"
 
 # 3. İşlemleri listele
 ure tx list
@@ -162,8 +162,10 @@ ure tx abort "${TX_ID}" --approve
 | Tür | `--target` | Davranış |
 |---|---|---|
 | `http` | Hedef URL | `--method` (varsayılan `POST`) ve `--payload` JSON gövdesiyle yeniden denemeli (backoff) çağrı yapar |
-| `file_delete` | Dosya yolu | Oluşturulan geçici veya kilit dosyasını güvenle siler (dosya yoksa idempotent başarı sayılır) |
-| `sql` | DB yolu / bağlantısı | Sağlanan geri alma SQL ifadesini çalıştırır |
+| `file_delete` | Dosya yolu | Verilen dosyayı siler (dosya yoksa başarı sayılır). `.ure` dışındaki her yol kabul edilir; kaynak dizinlerinizin dışındakiler de |
+| `sql` | `sqlite:<yol>` veya `postgres://...` | `--payload` içindeki SQL ifadesini çalıştırır; `ATTACH` kapalıdır |
+
+Bir telafi başarısız olursa işlem açık kalır. Hedef düzelince `ure tx abort` komutunu yeniden çalıştırın; başarılı olmuş adımlar tekrarlanmaz.
 
 ### İyi Bir Telafi İşlemi Yazmanın 4 Kuralı
 1. **İdempotent Olmalı:** İki kez çalıştırıldığında aynı sonuca varmalı (ör. `DELETE` yerine zaten silinmişse `404`/`200` kabul etmek).
@@ -172,7 +174,7 @@ ure tx abort "${TX_ID}" --approve
 4. **Denetlenebilir Olmalı:** URE her telafi adımının sonucunu hash-zincirli denetim defterine yazar; başarısız telafiler manuel takip için görünür kalır.
 
 > [!NOTE]
-> `v0.1.0` sürümünde Saga koordinatörü tek çalışma alanı düzeyinde tam çalışır (`PARTIAL` statüsü). Birden fazla sunucu arasında Raft/etcd tabanlı dağıtık konsensüs v0.1.0 kapsamı dışındadır.
+> `v0.1.0` sürümünde Saga koordinatörü tek çalışma alanı düzeyinde çalışır. Birden fazla sunucu arasında Raft/etcd tabanlı dağıtık konsensüs v0.1.0 kapsamı dışındadır.
 
 ---
 

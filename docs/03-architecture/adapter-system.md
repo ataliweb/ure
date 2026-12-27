@@ -47,10 +47,10 @@ Captures a single regular file with metadata (size, POSIX mode bits, mtime, Shan
 Recursively traverses a directory tree using deterministic sorted paths, honoring repeatable `--exclude <glob>` patterns (e.g., `*.tmp`, `node_modules/**`, `.git/**`). Skips sockets, FIFOs, and device nodes safely.
 
 ### `sqlite`
-Captures point-in-time consistent SQLite database snapshots safely even while readers are active (avoiding raw naive copy of a mid-checkpoint `.db` + `-wal` pair). During verification and rehearsal, executes `PRAGMA integrity_check` against the staged copy.
+Captures point-in-time consistent SQLite database snapshots safely even while readers are active (avoiding raw naive copy of a mid-checkpoint `.db` + `-wal` pair). The source file is never modified, and a database that cannot be read consistently (for example because another process holds it locked) makes the checkpoint fail instead of being copied raw. During rehearsal, executes `PRAGMA integrity_check` against the staged copy.
 
 ### `postgres`
-Accepts `--dsn <dsn>` alongside a logical path descriptor. Designed for consistent logical dump/restore workflows and schema fingerprinting. Because PostgreSQL cluster topologies vary widely, validate credentials, `pg_dump`/`pg_restore` or pure-Go wire compatibility, and target permissions in staging first. See [PostgreSQL Integration](../06-integrations/postgresql.md).
+Accepts `--dsn <dsn>` alongside a logical path descriptor. Reads rows and sequence values in one `repeatable read` transaction over the pure-Go `pgx/v5` driver; `pg_dump` and `psql` are not used. The schema itself is not captured. Test in staging first. See [PostgreSQL Integration](../06-integrations/postgresql.md).
 
 ### `custom`
 Allows applications and SDKs to register logical resource descriptors whose payloads are materialized as files or handled alongside Saga compensations.

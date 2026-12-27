@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
@@ -20,23 +21,24 @@ from .errors import (
 )
 
 
+def _find_binary(name: str) -> str | None:
+    if Path(name).is_file():
+        # A bare "ure" would be looked up on PATH instead of being taken from this directory.
+        return os.path.abspath(name)
+    return shutil.which(name)
+
+
 def resolve_binary_path(binary_path: str | os.PathLike[str] | None = None) -> str:
     """Resolve the `ure` executable from explicit path, env, local ./bin, or PATH."""
     if binary_path is not None:
-        candidate = Path(binary_path)
-        if candidate.is_file():
-            return str(candidate)
-        found = shutil.which(str(binary_path))
+        found = _find_binary(os.fspath(binary_path))
         if found:
             return found
         raise UreValidationError(f"Configured URE binary not found: {binary_path}")
 
     env_bin = os.environ.get("URE_BINARY")
     if env_bin:
-        candidate = Path(env_bin)
-        if candidate.is_file():
-            return str(candidate)
-        found = shutil.which(env_bin)
+        found = _find_binary(env_bin)
         if found:
             return found
         raise UreValidationError(f"URE_BINARY does not exist: {env_bin}")
@@ -113,7 +115,7 @@ class CliTransport:
         storage: str | os.PathLike[str] = "./.ure",
         *,
         binary_path: str | os.PathLike[str] | None = None,
-        timeout: float = 120.0,
+        timeout: float | None = None,  # killing the engine mid-operation is worse than waiting
         env: dict[str, str] | None = None,
     ) -> None:
         self.storage = str(storage)
@@ -170,14 +172,15 @@ class CliTransport:
                 if isinstance(err, dict):
                     message = str(err.get("message") or message)
                     code = str(err["code"]) if err.get("code") is not None else None
-                    details = err.get("details")
+                    details = err.get("details") or payload
                 elif isinstance(err, str):
                     message = err
                     code = str(payload["code"]) if payload.get("code") is not None else None
                     details = payload.get("details")
-                elif payload.get("message"):
-                    message = str(payload["message"])
+                else:
+                    message = str(payload.get("message") or payload.get("failure_desc") or message)
                     code = str(payload["code"]) if payload.get("code") is not None else None
+                    details = payload
             raise error_for_exit_code(
                 proc.returncode,
                 message,
@@ -222,7 +225,7 @@ class HttpTransport:
         *,
         storage: str | os.PathLike[str] = "./.ure",
         api_token: str | None = None,
-        timeout: float = 60.0,
+        timeout: float | None = None,
     ) -> None:
         parsed = urllib.parse.urlparse(endpoint)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -277,7 +280,7 @@ class HttpTransport:
             raw = ""
             try:
                 raw = exc.read().decode("utf-8", errors="replace")
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 pass
             finally:
                 exc.close()
@@ -290,6 +293,10 @@ class HttpTransport:
             raise error_for_http_response(exc.code, payload, raw.strip()) from exc
         except urllib.error.URLError as exc:
             raise UreError(f"Failed to connect to URE daemon at {url}: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise UreError(f"URE request {method} {path} timed out after {self.timeout}s") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            raise UreError(f"Connection to URE daemon at {url} failed: {exc!r}") from exc
         except json.JSONDecodeError as exc:
             raise UreError(f"URE daemon returned invalid JSON for {method} {path}") from exc
 

@@ -11,6 +11,16 @@ php -l src/*.php
 composer test
 ```
 
+The package is not on Packagist. Add your checkout as a path repository in the `composer.json` of your application, then run `composer require universal-recovery-engine/sdk:@dev`:
+
+```json
+{
+  "repositories": [
+    { "type": "path", "url": "../ure/sdks/php" }
+  ]
+}
+```
+
 Include Composer's autoloader in your application:
 
 ```php
@@ -32,7 +42,7 @@ use Ure\RecoveryEngine;
 
 $engine = new RecoveryEngine(
     storage: __DIR__ . '/.ure',
-    binary: 'ure',
+    binaryPath: '/usr/local/bin/ure',
 );
 
 try {
@@ -41,7 +51,7 @@ try {
         id: 'app-config',
         kind: 'directory',
         path: __DIR__ . '/config',
-        excludes: ['*.tmp', '*.cache'],
+        exclude: ['*.tmp', '*.cache'],
     );
 
     $checkpoint = $engine->checkpoint(
@@ -76,8 +86,8 @@ if ($token === false || $token === '') {
 }
 
 $engine = new RecoveryEngine(
-    baseUrl: 'http://127.0.0.1:8420',
-    token: $token,
+    endpoint: 'http://127.0.0.1:8420',
+    apiToken: $token,
 );
 
 $health = $engine->healthCheck();
@@ -88,7 +98,7 @@ $audit = $engine->verifyAudit();
 ## Guarded Transaction Pattern
 
 ```php
-$tx = $engine->beginTransaction(label: 'settings-update', idempotencyKey: 'cfg-2026-01');
+$tx = $engine->beginTransaction(label: 'settings-update', idempotencyKey: 'cfg-' . date('YmdHis'));
 
 try {
     $tx->addCompensation(
@@ -110,6 +120,6 @@ try {
 
 1. Never pass untrusted request query parameters directly into `registerResource($id, $kind, $path)`.
 2. Prefer HTTP mode (`ure serve` bound to `127.0.0.1:8420`) under PHP-FPM so worker pools don't inherit direct write permissions over `<storage>/keys/ed25519.key` or raw CLI execution rights.
-3. Always map exceptions to HTTP 500/503/409 responses without leaking Bearer tokens or DSNs into browser output.
+3. Always map exceptions to HTTP 500/502/423 responses without leaking Bearer tokens or DSNs into browser output.
 
 See also: [PHP Application Example](../12-examples/php-application.md) and [Error Handling](error-handling.md).

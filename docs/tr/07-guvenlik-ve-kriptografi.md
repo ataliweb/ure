@@ -63,12 +63,13 @@ export URE_PASSPHRASE="uzun-rastgele-kasa-parolasi"
 ure init --storage ./.ure --cipher xchacha20-poly1305 --hash blake2b-256
 
 # veya harici anahtar dosyası (üretimde secret manager tarafından monte edilmiş salt-okunur dosya)
+# içerik: 64 hex karakter, ör. openssl rand -hex 32
 export URE_MASTER_KEY_FILE="/run/secrets/ure_master.key"
 ure init --storage ./.ure --cipher aes-256-gcm --hash sha256
 ```
 
 > [!CAUTION]
-> `URE_PASSPHRASE` veya `URE_MASTER_KEY_FILE` kaybedilirse şifrelenmiş CAS bloklarını kurtarmanın hiçbir arka kapısı yoktur. Anahtarlarınızı üretimde ayrı ve güvenli bir parola/anahtar kasasında yedekleyin.
+> `URE_PASSPHRASE` veya `URE_MASTER_KEY_FILE` kaybedilirse şifrelenmiş CAS bloklarını kurtarmanın hiçbir arka kapısı yoktur. Parola kullanıyorsanız `config.json` dosyasını da yedekleyin: çalışma alanı onsuz açılmaz. İçindeki `key_check` alanı sayesinde yanlış anahtar daha açılışta reddedilir. Anahtarlarınızı üretimde ayrı ve güvenli bir parola/anahtar kasasında yedekleyin.
 
 ---
 
@@ -93,18 +94,20 @@ ure policy set --require-signed=true
 ure checkpoint verify <checkpoint-id> --pub-key ./.ure/keys/ed25519.pub
 ```
 
-Manifest veya `.sig` dosyasında tek bir bit değiştirilirse doğrulama **çıkış kodu `4` (`ERR_SIGNATURE`)** ile durdurulur.
+Manifest veya `.sig` dosyasında tek bir bit değiştirilirse doğrulama **çıkış kodu `4` (`ERR_SIGNATURE`)** ile durdurulur. `require_signed` etkinken imzasız bir checkpoint ile kurtarma ise `5` (`ERR_POLICY`) ile reddedilir. Güvenilen açık anahtarı `.ure` dışında tutun ve `--pub-key` veya `URE_TRUSTED_PUBKEY` ile verin.
 
 ---
 
 ## 5. Hash-Zincirli Denetim Defteri (*Tamper-Evident Audit Ledger*)
 
-Her kritik URE olayı (checkpoint oluşturma/silme, doğrulama, politika değişikliği, kurtarma, Saga commit/abort, ajan ihlali) ekleme-only denetim defterine hash zinciriyle yazılır:
+Her kritik URE olayı (checkpoint oluşturma/silme, politika değişikliği, kurtarmanın başlangıcı, sonucu ve reddi, Saga adımları, ajan ihlali) ekleme-only denetim defterine hash zinciriyle yazılır:
 
 ```text
-Kayıt 1 (Genesis): H1 = SHA256(1 || timestamp_1 || "0000...0000" || canonical_payload_1)
-Kayıt 2:           H2 = SHA256(2 || timestamp_2 || H1            || canonical_payload_2)
-Kayıt 3:           H3 = SHA256(3 || timestamp_3 || H2            || canonical_payload_3)
+H(n) = SHA256("seq|timestamp|event_type|actor|details_json|H(n-1)")
+
+Kayıt 1 (Genesis): H(0) = "0000...0000"
+Kayıt 2:           H1'i içerir
+Kayıt 3:           H2'yi içerir
 ```
 
 Bir saldırgan ortadaki 2 numaralı kaydı değiştirir, siler veya sırasını bozarsa `H3`'ün doğrulaması çöker:
@@ -115,6 +118,9 @@ ure audit list --limit 50
 
 # Tüm hash zincirini baştan sona doğrula
 ure audit verify
+
+# Sondan silinen kayıtları da yakala (hash başka yerde saklanmış olmalı)
+ure audit verify --expect-head <entry_hash>
 
 # Uyumluluk / adli bilişim (forensics) için JSONL dışa aktar
 ure audit export --out audit-2026-12.jsonl
@@ -135,8 +141,9 @@ URE fidye yazılımı saldırılarına karşı çok katmanlı savunma uygular:
    ```bash
    ure policy set --immutable-glob "keys/**" --immutable-glob ".env*" --immutable-glob "compliance/**"
    ```
+   Eşleşen dosyayı değiştiren kurtarma `--approve` ister; `agent guard` her değişikliği ihlal sayar. `--clear-immutable-globs` listeyi boşaltır.
 3. **Shannon Entropi Sıçrama (`ΔH`) Sigortası:**
-   `--max-entropy-delta` sınırı aşıldığında çalışma alanı yüksek olasılıkla şifrelenmeye başlanmıştır; URE otomatik saklama budamasını durdurarak eldeki temiz yedekleri korur.
+   `--max-entropy-delta` sınırı aşıldığında çalışma alanı yüksek olasılıkla şifrelenmeye başlanmıştır; `ure gc` ve `ure checkpoint prune` çalışmayı reddederek eldeki temiz yedekleri korur.
 4. **Hava Boşluğu / Çoğaltma (*Off-Host Immutability*):**
    Yerel WORM koruması root/SYSTEM düzeyindeki bir saldırgana karşı tek başına yeterli değildir. Üretimde kontrol noktalarını **S3 Object Lock (`COMPLIANCE` / `GOVERNANCE`)** etkinleştirilmiş ayrı bir uzak depoya çoğaltın.
 
@@ -144,8 +151,8 @@ URE fidye yazılımı saldırılarına karşı çok katmanlı savunma uygular:
 
 ## 7. Güvenli Geri Yükleme (*Secure Restoration*) İlkeleri
 
-- **Yol Sınırlaması (*Canonical Prefix Confinement*):** Manifest içindeki her göreli yol temizlenir ve kayıtlı kaynak kök dizininin dışına çıkıp çıkmadığı doğrulanır (`../../etc/passwd` girişimleri **reddedilir**).
-- **Symlink Güvenliği:** Hedef dışına işaret eden sembolik bağlantılar takip edilmez ve dışarıya yazma vektörü olarak kullanılamaz.
+- **Yol Sınırlaması (*Canonical Prefix Confinement*):** Manifest içindeki her göreli yol temizlenir ve kaynağın **şu an kayıtlı** kök dizininin dışına çıkıp çıkmadığı doğrulanır; manifestteki yol hedef olarak kullanılmaz (`../../etc/passwd` girişimleri **reddedilir**).
+- **Symlink Güvenliği:** Kök ile hedef arasındaki her dizin yazmadan hemen önce denetlenir; `symlink_policy: deny` altında sembolik bağlantılar ve Windows junction'ları takip edilmez ve dışarıya yazma vektörü olarak kullanılamaz.
 - **Sıfır Otomatik Yürütme:** Geri yüklenen hiçbir dosya çalıştırılmaz; `ure recovery execute` sırasında kullanılan sağlık yoklaması hedefleri (`--health-http`, `--health-tcp`, `--health-sqlite`) yalnızca güvenilir operatör tarafından sağlanır.
 
 ---

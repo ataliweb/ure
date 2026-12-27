@@ -37,12 +37,13 @@ flowchart LR
 
 The JSON output includes:
 - `checkpoint_id`
-- `valid` (boolean)
-- `files_restored` & `bytes_restored`
-- `duration_ms` (measured empirical sandbox restore time — baseline RTO)
-- `health_checks` results (when supplied)
-- `sandbox_path` (when `--keep-sandbox` is specified)
-- Timestamp and audit ledger linkage
+- `passed` / `success` (boolean)
+- `verified_files`, `sqlite_checks` & `total_bytes`
+- `measured_rto_ms` (measured sandbox restore time — baseline RTO) & `throughput_mbps`
+- `health_results` (when probes are supplied; `sqlite` and `file_hash` targets are checked inside the sandbox)
+- `sandbox_path` (with `--keep-sandbox`) & `sandbox_cleaned`
+- `certificate_hash`
+- `error` (when it failed)
 
 ## Scheduling Continuous Rehearsals
 
@@ -64,7 +65,7 @@ curl -fsS -X POST http://127.0.0.1:8420/v1/recovery/rehearsal \
 
 ## Caveats & Realism Check
 
-- Sandbox rehearsal measures **data extraction, decryption, decompression, integrity verification, and SQLite PRAGMA checks**. Total real-world outage RTO also includes DNS/load-balancer cutover, application startup time, cache warming, and cross-device copy overhead if `<storage>` is on a different mount.
+- Sandbox rehearsal measures **data extraction, decryption, decompression, integrity verification, and SQLite PRAGMA checks**. Total real-world outage RTO also includes DNS/load-balancer cutover, application startup time, cache warming, and the copy to the live disk.
 - Remember to remove any manually retained `--keep-sandbox` directories once inspection is complete to free disk space.
 
 ## See Also

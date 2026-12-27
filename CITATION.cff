@@ -5,12 +5,11 @@ type: software
 authors:
   - name: "Universal Recovery Engine Contributors"
     alias: "ure-maintainers"
-    email: "maintainers@universal-recovery-engine.org"
 version: 0.1.0
 date-released: 2026-12-27
 license: Apache-2.0
-repository-code: "https://github.com/universal-recovery-engine/ure"
-url: "https://github.com/universal-recovery-engine/ure"
+repository-code: "https://github.com/ataliweb/ure"
+url: "https://github.com/ataliweb/ure"
 abstract: >-
   Universal Recovery Engine (URE) is an open-source, self-hosted,
   language-independent deterministic state capture and crash-only recovery

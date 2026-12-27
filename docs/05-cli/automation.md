@@ -22,17 +22,17 @@ chk_id="$(echo "${chk_json}" | python3 -c 'import json,sys; print(json.load(sys.
 
 echo "Captured checkpoint: ${chk_id}"
 
-if ! ure checkpoint verify "${chk_id}" --json > /dev/null; then
+ure checkpoint verify "${chk_id}" --json > /dev/null || {
   rc=$?
   echo "Verification failed with exit code ${rc}" >&2
   exit "${rc}"
-fi
+}
 
-if ! ure recovery rehearsal "${chk_id}" --json > /dev/null; then
+ure recovery rehearsal "${chk_id}" --json > /dev/null || {
   rc=$?
   echo "Rehearsal failed with exit code ${rc}" >&2
   exit "${rc}"
-fi
+}
 
 echo "Safe to proceed with deployment (rollback baseline: ${chk_id})."
 ```

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/meta"
-	"github.com/universal-recovery-engine/ure/internal/resource"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/meta"
+	"github.com/ataliweb/ure/internal/resource"
 )
 
 // Evaluator enforces deterministic workspace safety, approval, rate-limit, signature, and retention policies.

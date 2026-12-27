@@ -5,11 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
-	"github.com/universal-recovery-engine/ure/internal/meta"
+	uerr "github.com/ataliweb/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/meta"
 )
 
 // ScannedFile describes a single file or symlink discovered inside a resource root.
@@ -23,13 +24,21 @@ type ScannedFile struct {
 	SymlinkTarget string
 }
 
-// ValidateResource checks descriptor fields before registration.
-func ValidateResource(r *meta.Resource) error {
+var resourceID = regexp.MustCompile(`^[^/\\:\x00-\x20<>"|?*]+$`)
+
+// ValidResourceID reports whether id is safe to use as a file name.
+func ValidResourceID(id string) bool {
+	return resourceID.MatchString(id) && strings.Trim(id, ".") != ""
+}
+
+// ValidateResource checks and canonicalizes a descriptor before registration. storageDir is the URE
+// workspace, which must never protect or overwrite itself.
+func ValidateResource(r *meta.Resource, storageDir string) error {
 	r.ID = strings.TrimSpace(r.ID)
 	if r.ID == "" {
 		return uerr.InvalidInput("resource id is required")
 	}
-	if strings.ContainsAny(r.ID, "/\\:\x00 ") {
+	if !ValidResourceID(r.ID) {
 		return uerr.InvalidInputf("resource id %q contains invalid characters", r.ID)
 	}
 	switch r.Kind {
@@ -53,13 +62,50 @@ func ValidateResource(r *meta.Resource) error {
 	if err != nil {
 		return uerr.InvalidInputf("invalid path %q: %v", r.Path, err)
 	}
-	r.Path = filepath.Clean(abs)
+	// Links are resolved now, so that replacing a directory by a link later is noticed.
+	if r.Kind == "file" || r.Kind == "custom" {
+		parent, err := CanonicalizeRoot(filepath.Dir(abs))
+		if err != nil {
+			return err
+		}
+		r.Path = filepath.Join(parent, filepath.Base(abs))
+	} else if r.Path, err = CanonicalizeRoot(abs); err != nil {
+		return err
+	}
+	if _, err := LiveTarget(*r); err != nil {
+		return err
+	}
+	if _, inside := RelInside(storageDir, r.Path); inside {
+		return uerr.InvalidInputf("%s is part of the URE storage directory and cannot be protected by it", r.Path)
+	}
 	return nil
 }
 
+// LiveTarget returns where the files of a registered resource live: the root of a directory, or the
+// path of a single file or database. It refuses a location that now leads elsewhere through a link.
+func LiveTarget(r meta.Resource) (string, error) {
+	switch r.Kind {
+	case "postgres":
+		return r.Path, nil
+	case "directory":
+		return LiveRoot(r.Path)
+	}
+	parent, err := LiveRoot(filepath.Dir(r.Path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(r.Path)), nil
+}
+
+// SymlinkAny lists every symlink as it is, without confinement checks. It is for inspecting and
+// cleaning up live state that untrusted code may have changed, never for reading through the link,
+// and it is not a valid workspace symlink_policy.
+const SymlinkAny = "any"
+
 // ScanResource enumerates files under r in deterministic sorted RelPath order.
-// Enforces symlink escape detection and exclude globs.
-func ScanResource(r meta.Resource, symlinkPolicy string) (rootDir string, files []ScannedFile, err error) {
+// Enforces symlink escape detection and exclude globs. storageDir, the URE workspace, is always skipped:
+// it holds keys and tokens, and a recovery must not overwrite it.
+func ScanResource(r meta.Resource, symlinkPolicy, storageDir string) (rootDir string, files []ScannedFile, err error) {
 	if symlinkPolicy == "" {
 		symlinkPolicy = "deny"
 	}
@@ -69,11 +115,29 @@ func ScanResource(r meta.Resource, symlinkPolicy string) (rootDir string, files 
 		if lerr != nil {
 			return "", nil, uerr.NotFoundf("stat resource %s (%s): %v", r.ID, r.Path, lerr)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if symlinkPolicy == SymlinkAny && info.IsDir() {
+			return filepath.Dir(r.Path), nil, nil
+		}
+		if symlinkPolicy == SymlinkAny && IsLink(info.Mode()) {
+			target, _ := os.Readlink(r.Path)
+			return filepath.Dir(r.Path), []ScannedFile{{
+				RelPath:       filepath.Base(r.Path),
+				AbsPath:       r.Path,
+				IsSymlink:     true,
+				SymlinkTarget: filepath.ToSlash(target),
+			}}, nil
+		}
+		if IsLink(info.Mode()) {
 			return "", nil, uerr.Policy("resource root file cannot be a symlink under policy: " + r.Path)
 		}
 		if info.IsDir() {
 			return "", nil, uerr.InvalidInputf("resource %s has kind=%s but path %s is a directory", r.ID, r.Kind, r.Path)
+		}
+		if !info.Mode().IsRegular() {
+			return "", nil, uerr.InvalidInputf("resource %s: %s is not a regular file", r.ID, r.Path)
+		}
+		if _, inside := RelInside(storageDir, r.Path); inside {
+			return "", nil, uerr.Policy("resource " + r.ID + " lies inside the URE storage directory")
 		}
 		rel, nerr := NormalizeRelPath(filepath.Base(r.Path))
 		if nerr != nil {
@@ -88,7 +152,7 @@ func ScanResource(r meta.Resource, symlinkPolicy string) (rootDir string, files 
 		}}, nil
 
 	case "directory":
-		canonRoot, cerr := CanonicalizeRoot(r.Path)
+		canonRoot, cerr := LiveRoot(r.Path)
 		if cerr != nil {
 			return "", nil, cerr
 		}
@@ -99,6 +163,10 @@ func ScanResource(r meta.Resource, symlinkPolicy string) (rootDir string, files 
 		if !info.IsDir() {
 			return "", nil, uerr.InvalidInputf("resource %s has kind=directory but %s is not a directory", r.ID, canonRoot)
 		}
+		if _, inside := RelInside(storageDir, canonRoot); inside {
+			return "", nil, uerr.Policy("resource " + r.ID + " lies inside the URE storage directory")
+		}
+		storageRel, _ := RelInside(canonRoot, storageDir)
 		var out []ScannedFile
 		werr := filepath.WalkDir(canonRoot, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -111,27 +179,32 @@ func ScanResource(r meta.Resource, symlinkPolicy string) (rootDir string, files 
 			if rerr != nil {
 				return rerr
 			}
-			rel, nerr := NormalizeRelPath(filepath.ToSlash(relOS))
-			if nerr != nil {
-				return nerr
+			slashed := filepath.ToSlash(relOS)
+			if d.IsDir() && storageRel != "" && SamePath(slashed, storageRel) {
+				return filepath.SkipDir
 			}
-			if MatchAnyGlob(rel, r.Excludes) {
+			// Excludes come first, so that a file which cannot be stored can be left out.
+			if MatchAnyGlob(slashed, r.Excludes) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
+			rel, nerr := NormalizeRelPath(slashed)
+			if nerr != nil {
+				return nerr
+			}
 			linfo, lerr := os.Lstat(p)
 			if lerr != nil {
 				return lerr
 			}
-			if linfo.Mode()&os.ModeSymlink != 0 {
+			if IsLink(linfo.Mode()) {
 				target, terr := os.Readlink(p)
-				if terr != nil {
+				if terr != nil && symlinkPolicy != SymlinkAny {
 					return uerr.IO("read symlink "+p, terr)
 				}
 				// Always verify whether symlink escapes root (even if resolved).
-				if verr := ValidateSymlinkTarget(canonRoot, rel, target); verr != nil {
+				if verr := ValidateSymlinkTarget(canonRoot, rel, target); verr != nil && symlinkPolicy != SymlinkAny {
 					return verr
 				}
 				if symlinkPolicy == "deny" {

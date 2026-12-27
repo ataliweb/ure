@@ -22,7 +22,7 @@ This guide covers reference deployment topologies, disk sizing, service supervis
 
 ## Pre-Production Sizing Checklist
 
-1. **Same-Mount Placement**: Confirm `<storage>` and target resources share the same filesystem (`df -P <storage> <target>` on Linux/macOS; same drive letter on Windows).
+1. **Placement**: `<storage>` may be on another mount than the resources. A separate disk survives the loss of the first one.
 2. **Staging Headroom**: Maintain free space `>= largest_single_recovery_set_bytes * 1.2` plus retention budget for deduplicated CAS chunks.
 3. **File Descriptor Limits**: Set `LimitNOFILE=65536` in `systemd` for workloads with large directory trees.
 4. **Inodes**: Even with two-level sharding (`65,536` buckets), monitor inode utilization on `ext4` volumes storing millions of small chunks.

@@ -10,14 +10,23 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/universal-recovery-engine/ure/internal/config"
-	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/ataliweb/ure/internal/config"
+	uerr "github.com/ataliweb/ure/internal/errors"
 )
 
 // GenerateEd25519Keypair creates an Ed25519 signing keypair in outDir:
 //   - ed25519.key (0600, PKCS#8 PEM)
 //   - ed25519.pub (0644, PKIX PEM)
+//
+// It refuses to replace an existing private key: checkpoints signed with it could no longer be verified.
 func GenerateEd25519Keypair(outDir string) (privPath, pubPath, fingerprint string, err error) {
+	privPath = filepath.Join(outDir, "ed25519.key")
+	pubPath = filepath.Join(outDir, "ed25519.pub")
+	for _, p := range []string{privPath, pubPath} {
+		if _, serr := os.Lstat(p); serr == nil {
+			return "", "", "", uerr.InvalidInputf("%s already exists; move it away or choose another --out-dir to rotate keys", p)
+		}
+	}
 	if err = os.MkdirAll(outDir, 0o700); err != nil {
 		return "", "", "", uerr.IO("create key directory", err)
 	}
@@ -36,9 +45,6 @@ func GenerateEd25519Keypair(outDir string) (privPath, pubPath, fingerprint strin
 
 	privPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
 	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
-
-	privPath = filepath.Join(outDir, "ed25519.key")
-	pubPath = filepath.Join(outDir, "ed25519.pub")
 
 	if err = config.AtomicWriteFile(privPath, privPEM, 0o600); err != nil {
 		return "", "", "", err

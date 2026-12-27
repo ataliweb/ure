@@ -3,7 +3,7 @@
  * Real-world URE TypeScript/Node.js SDK demo: API migration with blast-radius
  * diffing, isolated recovery rehearsal, and atomic rollback.
  *
- * Run from the repository root (Node.js 24+ natively, or Node 22.6+ with --experimental-strip-types):
+ * Run from the repository root (Node.js 22.18+; older 22.x needs --experimental-strip-types):
  *   node examples/nodejs_api_migration/demo.mjs
  */
 

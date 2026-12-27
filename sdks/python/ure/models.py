@@ -38,7 +38,7 @@ class HealthCheck:
         if self.expected_status is not None:
             payload["expected_status"] = self.expected_status
         if self.timeout_seconds is not None:
-            payload["timeout_seconds"] = self.timeout_seconds
+            payload["timeout_ms"] = round(self.timeout_seconds * 1000)
         return payload
 
 
@@ -84,7 +84,9 @@ class Checkpoint:
 
     @classmethod
     def from_dict(cls, data: Any) -> Checkpoint:
-        d = _as_dict(data)
+        outer = _as_dict(data)
+        # Inspecting a checkpoint answers with {"record": ..., "manifest": ...}.
+        d = _as_dict(outer["record"]) if outer.get("record") else outer
         tags_raw = d.get("tags") or {}
         tags = {str(k): str(v) for k, v in tags_raw.items()} if isinstance(tags_raw, dict) else {}
         return cls(
@@ -100,7 +102,7 @@ class Checkpoint:
             total_bytes=int(
                 d.get("total_bytes") or d.get("logical_bytes") or d.get("size_bytes") or 0
             ),
-            raw=d,
+            raw=outer,
         )
 
 
@@ -114,6 +116,8 @@ class DiffReport:
     modified: list[str] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     entropy_delta: float = 0.0
+    max_file_entropy_delta: float = 0.0
+    immutable_violations: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -126,6 +130,8 @@ class DiffReport:
             modified=_extract_diff_paths(d.get("modified")),
             deleted=_extract_diff_paths(d.get("deleted")),
             entropy_delta=float(d.get("entropy_delta") or d.get("max_entropy_delta") or 0.0),
+            max_file_entropy_delta=float(d.get("max_file_entropy_delta") or 0.0),
+            immutable_violations=[str(p) for p in (d.get("immutable_violations") or [])],
             raw=d,
         )
 
@@ -164,24 +170,38 @@ class VerificationReport:
 
 @dataclass(slots=True)
 class RecoveryPlan:
-    """Dry-run recovery execution plan and conflict report."""
+    """Dry-run recovery execution plan and conflict report.
+
+    `actions` lists what a recovery would do per file ("restore" or "delete"); `conflicts` lists
+    changed files that the policy marks as immutable.
+    """
 
     checkpoint_id: str = ""
     requires_approval: bool = False
     actions: list[dict[str, Any]] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     entropy_delta: float = 0.0
+    policy_allowed: bool = True
+    policy_reason: str = ""
+    diff: DiffReport = field(default_factory=DiffReport)
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Any) -> RecoveryPlan:
         d = _as_dict(data)
+        diff = DiffReport.from_dict(d.get("diff") or {})
+        # The diff runs from the checkpoint to the live files, so files added since then get deleted.
+        actions = [{"action": "delete", "path": p} for p in diff.added]
+        actions += [{"action": "restore", "path": p} for p in [*diff.modified, *diff.deleted]]
         return cls(
             checkpoint_id=str(d.get("checkpoint_id") or d.get("id") or ""),
             requires_approval=bool(d.get("requires_approval") or d.get("approval_required")),
-            actions=list(d.get("actions") or d.get("changes") or []),
-            conflicts=[str(c) for c in (d.get("conflicts") or [])],
-            entropy_delta=float(d.get("entropy_delta") or 0.0),
+            actions=list(d.get("actions") or d.get("changes") or actions),
+            conflicts=[str(c) for c in (d.get("conflicts") or diff.immutable_violations)],
+            entropy_delta=float(d.get("entropy_delta") or diff.entropy_delta),
+            policy_allowed=bool(d.get("policy_allowed", True)),
+            policy_reason=str(d.get("policy_reason") or ""),
+            diff=diff,
             raw=d,
         )
 
@@ -261,8 +281,12 @@ class AuditVerification:
         return cls(
             valid=bool(valid_val),
             entry_count=int(d.get("entry_count") or d.get("entries") or d.get("count") or 0),
-            broken_at=d.get("broken_at"),
-            errors=[str(e) for e in (d.get("errors") or [])],
+            broken_at=d.get("broken_at") or d.get("broken_seq"),
+            errors=[
+                str(e)
+                for e in (d.get("errors") or [d.get("failure_desc")])
+                if e
+            ],
             raw=d,
         )
 
@@ -280,7 +304,9 @@ class TransactionRecord:
 
     @classmethod
     def from_dict(cls, data: Any) -> TransactionRecord:
-        d = _as_dict(data)
+        outer = _as_dict(data)
+        # An abort answers with {"transaction": ..., "compensations": ..., "recovery": ...}.
+        d = _as_dict(outer["transaction"]) if outer.get("transaction") else outer
         return cls(
             id=str(d.get("id") or d.get("tx_id") or ""),
             label=str(d.get("label") or ""),
@@ -289,5 +315,5 @@ class TransactionRecord:
             ),
             status=str(d.get("status") or d.get("state") or ""),
             idempotency_key=d.get("idempotency_key") or None,
-            raw=d,
+            raw=outer,
         )

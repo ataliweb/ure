@@ -66,6 +66,13 @@ ure checkpoint verify <id> --pub-key ./.ure/keys/ed25519.pub
 ure checkpoint tag <id> approved=true release=2.4.0
 ure checkpoint delete <id> --yes
 
+# Apply the retention policy, then free the space
+ure checkpoint prune --dry-run
+ure checkpoint prune --yes
+
+# Capture only some resources
+ure checkpoint create --label "config-only" --resource app-config
+
 # Preview and run mark-and-sweep CAS garbage collection
 ure gc --dry-run
 ure gc
@@ -95,9 +102,10 @@ ure history --limit 25
 ## Distributed Sagas (Transactions)
 
 ```bash
-ure tx begin --label "upgrade-billing" --idempotency-key "billing-2026-12"
+ure tx begin --label "upgrade-billing" --idempotency-key "billing-$(date +%Y%m%d-%H%M%S)"  # a new key for every attempt
 ure tx compensate <tx-id> --name "revert-webhook" --kind http --target "http://127.0.0.1:9000/undo" --method POST --payload '{"op":"billing"}'
 ure tx compensate <tx-id> --name "remove-lock" --kind file_delete --target "./config/upgrade.lock"
+ure tx compensate <tx-id> --name "disable-flag" --kind sql --target "sqlite:./data/app.db" --payload "UPDATE flags SET enabled = 0 WHERE name = 'billing'"
 ure tx list
 ure tx commit <tx-id>
 # Or roll back baseline + reverse-order compensations:
@@ -117,6 +125,7 @@ ure policy set \
   --max-entropy-delta 1.5 \
   --immutable-glob "secrets/**" \
   --immutable-glob "*.pem"
+ure policy set --clear-immutable-globs   # remove all globs again
 ```
 
 ## Autonomous AI Agent Guard & MCP Server
@@ -143,7 +152,7 @@ ure audit list --limit 50
 ure audit verify
 ure audit export --out audit.jsonl
 
-# Diagnose and reconcile interrupted WAIJ journals / stale locks
+# Diagnose and reconcile interrupted WAIJ journals
 ure doctor
 ure doctor --heal
 

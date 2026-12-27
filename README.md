@@ -115,18 +115,18 @@ Per URE's engineering principle of **Honest Guarantees**, every capability is ex
 | **SQLite WAL Metadata Store & Online SQLite Resource Adapter** | `COMPLETE` | `VACUUM INTO`, `PRAGMA integrity_check` & corrupt-DB forensic safety passing |
 | **Authenticated HTTP REST v1 Daemon (`ure serve`) & Prometheus Metrics** | `COMPLETE` | Loopback default, Bearer auth, rate limiter & `/v1/metrics` tests passing |
 | **Embedded MCP JSON-RPC 2.0 Server (`ure mcp serve`) & `ure agent guard`** | `COMPLETE` | All 11 MCP tools & blast-radius deny-glob auto-revert integration tests passing |
-| **Python 3.10+ SDK (`RecoveryEngine` & `AsyncRecoveryEngine`)** | `COMPLETE` | Zero runtime deps; HTTP mock + live `ure` binary E2E & demo script passing |
-| **TypeScript / Node.js 20+ SDK (`RecoveryEngine`, `AgentSandbox`)** | `COMPLETE` | Zero runtime deps; native Node 24 TS execution + live binary E2E passing |
+| **Python 3.10+ SDK (`RecoveryEngine` & `AsyncRecoveryEngine`)** | `COMPLETE` | Zero runtime deps; live CLI and `ure serve` E2E & demo script passing |
+| **TypeScript / Node.js 20+ SDK (`RecoveryEngine`, `AgentSandbox`)** | `COMPLETE` | Zero runtime deps; live CLI and `ure serve` E2E passing |
 | **Go Native SDK (`pkg/uresdk`)** | `COMPLETE` | Local embedded & HTTP client parity tests passing |
-| **S3-Compatible Object Storage Adapter (AWS SigV4 + Object Lock)** | `COMPLETE` | Pure-Go SigV4 `PUT`/`GET`/`HEAD`/`DELETE`/`ListObjectsV2` verified via S3 mock server |
-| **PostgreSQL Metadata & Logical Snapshot Adapter (`pgx/v5`)** | `PARTIAL` | Compiled, redacted diagnostics tested; live external PG cluster E2E requires running Postgres |
-| **PHP 8.1+ SDK (`Ure\RecoveryEngine`, PSR-4)** | `PARTIAL` | Complete strict-typed implementation & static validation; PHPUnit runs in GitHub Actions CI |
+| **S3-Compatible Object Storage Adapter (AWS SigV4 + Object Lock)** | `PARTIAL` | Pure-Go SigV4 `PUT`/`GET`/`HEAD`/`DELETE`/`ListObjectsV2`; tested against a mock server only, not a live provider |
+| **PostgreSQL Metadata & Logical Snapshot Adapter (`pgx/v5`)** | `PARTIAL` | Snapshot/restore tested against PostgreSQL 16 in CI only; metadata backend not covered by tests |
+| **PHP 8.1+ SDK (`Ure\RecoveryEngine`, PSR-4)** | `PARTIAL` | Complete strict-typed implementation & static validation; PHPUnit incl. live binary runs in GitHub Actions CI |
 
 ---
 
 ## Reproducible Benchmarks
 
-Measured on **`12th Gen Intel(R) Core(TM) i5-12450H`** (8 cores / 12 threads), Windows x86_64 (NTFS with full `fsync` durability enabled), Go `1.27.5` (`CGO_ENABLED=0`):
+One run on an idle machine; results that depend on `fsync` differ by a factor of two and more between runs. Measured on **`12th Gen Intel(R) Core(TM) i5-12450H`** (8 cores / 12 threads), Windows x86_64 (NTFS with full `fsync` durability enabled), Go `1.27.5` (`CGO_ENABLED=0`):
 
 ```bash
 go test -run=^$ -bench=. -benchmem -benchtime=1s ./internal/chunker ./internal/engine
@@ -134,12 +134,12 @@ go test -run=^$ -bench=. -benchmem -benchtime=1s ./internal/chunker ./internal/e
 
 | Benchmark | Throughput | Latency / Op | Allocations | Notes |
 |---|---:|---:|---:|---|
-| `BenchmarkFastCDC_4MB-12` | **1,968.68 MB/s** | `2.13 ms` | `8 allocs/op` (`11.9 KB`) | Gear-hash rolling CDC chunking |
-| `BenchmarkShannonEntropy_1MB-12` | **2,105.86 MB/s** | `0.50 ms` | `0 allocs/op` (`0 B`) | Zero-allocation ransomware entropy scan |
-| `BenchmarkVerify_2MB-12` | **482.38 MB/s** | `4.35 ms` | `1,194 allocs/op` | Parallel Zstd decompress + digest check |
-| `BenchmarkCheckpointIncremental_2MB-12` | **137.49 MB/s** | `15.25 ms` | `1,096 allocs/op` | Unchanged chunks deduplicated via CAS |
-| `BenchmarkRecover_2MB-12` | **10.89 MB/s** | `192.63 ms` | `3,125 allocs/op` | Full WAIJ safety snapshot + staged NTFS `fsync` swap |
-| `BenchmarkCheckpointFull_2MB-12` | **4.99 MB/s** | `420.06 ms` | `2,571 allocs/op` | Cold Zstd compress + per-chunk NTFS `fsync` + SQLite WAL commit |
+| `BenchmarkFastCDC_4MB-12` | **3,237.85 MB/s** | `1.30 ms` | `8 allocs/op` (`11.9 KB`) | Gear-hash rolling CDC chunking |
+| `BenchmarkShannonEntropy_1MB-12` | **3,225.32 MB/s** | `0.33 ms` | `0 allocs/op` (`0 B`) | Zero-allocation ransomware entropy scan |
+| `BenchmarkVerify_2MB-12` | **928.37 MB/s** | `2.26 ms` | `1,128 allocs/op` | Parallel Zstd decompress + digest check |
+| `BenchmarkCheckpointIncremental_2MB-12` | **205.62 MB/s** | `10.20 ms` | `1,073 allocs/op` | Unchanged chunks deduplicated via CAS |
+| `BenchmarkRecover_2MB-12` | **20.87 MB/s** | `100.46 ms` | `3,424 allocs/op` | Full WAIJ safety snapshot + staged NTFS `fsync` swap |
+| `BenchmarkCheckpointFull_2MB-12` | **8.04 MB/s** | `260.72 ms` | `2,537 allocs/op` | Cold Zstd compress + per-chunk NTFS `fsync` + SQLite WAL commit |
 
 ---
 
@@ -148,7 +148,7 @@ go test -run=^$ -bench=. -benchmem -benchtime=1s ./internal/chunker ./internal/e
 ### Build Single Static Binary From Source (Windows / Linux / macOS — Zero C/C++ Compiler Needed)
 
 ```bash
-git clone https://github.com/universal-recovery-engine/ure.git
+git clone https://github.com/ataliweb/ure.git
 cd ure
 
 # Linux / macOS
@@ -221,7 +221,7 @@ async def deploy_with_automatic_rollback() -> None:
         await engine.register_resource("app-config", "directory", "./config")
 
         async with engine.transaction("v2-config-rollout") as tx:
-            tx.add_compensation(
+            await tx.add_compensation(
                 name="notify-rollback-webhook",
                 kind="http",
                 target="https://hooks.internal.example/deployments/reverted",
@@ -270,7 +270,7 @@ $engine->initialize();
 $engine->registerResource(id: 'config', kind: 'directory', path: './config');
 
 $engine->withTransaction('schema-cutover', function ($tx) use ($engine): void {
-    $rehearsal = $engine->rehearsal($tx->checkpointId());
+    $rehearsal = $engine->rehearsal($tx->checkpointId);
     if (!($rehearsal['passed'] ?? false)) {
         throw new RuntimeException('Recovery rehearsal failed');
     }
@@ -312,7 +312,7 @@ URE provides native containment for autonomous coding assistants (**Antigravity*
 ## Documentation Directory
 
 ### Flagship Guides
-- **English Documentation**: `docs/` (99 technical guides + 12 ADRs)
+- **English Documentation**: `docs/` (87 technical guides + 12 ADRs)
 - **Türkçe Dokümantasyon (Turkish Suite)**: [`README.tr.md`](README.tr.md) & [`docs/tr/INDEX.md`](docs/tr/INDEX.md)
 
 ### English Technical Library (`docs/`)

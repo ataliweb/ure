@@ -1,4 +1,4 @@
-# ADR-001: Zero-CGO Go 1.24+ Systems Core
+# ADR-001: Zero-CGO Go 1.26+ Systems Core
 
 - **Status**: Accepted
 - **Date**: 2026-12-27
@@ -12,7 +12,7 @@ The principal systems-language candidates evaluated were **Rust** and **Go (with
 
 ## Decision
 
-Implement the reference URE Core Engine (`github.com/universal-recovery-engine/ure`, `0.1.0`) in **Go 1.24+ compiled strictly with `CGO_ENABLED=0`**, using pure-Go dependencies across the entire critical path:
+Implement the reference URE Core Engine (`github.com/ataliweb/ure`, `0.1.0`) in **Go 1.26+ compiled strictly with `CGO_ENABLED=0`**, using pure-Go dependencies across the entire critical path:
 
 - **SQLite WAL Metadata & Adapter**: `modernc.org/sqlite` (zero-CGO transpiled SQLite).
 - **PostgreSQL Wire Driver**: `github.com/jackc/pgx/v5` (pure-Go).
@@ -24,7 +24,7 @@ Critically, the engine implements the **language-independent URE v1 Wire & Stora
 
 ## Alternatives Considered
 
-| Criterion | Zero-CGO Go 1.24+ | Rust (`rustc` + Cargo) | C / C++ |
+| Criterion | Zero-CGO Go 1.26+ | Rust (`rustc` + Cargo) | C / C++ |
 | --- | --- | --- | --- |
 | **Cross-platform static builds** | Single env flag (`CGO_ENABLED=0 GOOS=... GOARCH=...`) produces static binaries without C linkers | Strong on Linux musl, but Windows MSVC/MinGW linkers and OpenSSL/SQLite C crates frequently introduce toolchain friction | Highest cross-platform build complexity & linker fragility |
 | **Memory safety** | Garbage-collected memory safety; zero buffer overflows / use-after-free | Compile-time ownership memory safety without GC pauses | Manual memory management; high CVEs risk in archive/parser code |

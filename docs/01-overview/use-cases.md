@@ -17,6 +17,7 @@ Universal Recovery Engine (URE) fits anywhere deterministic state capture, crypt
 
 **How URE Helps**:
 - Register both the configuration directory and the database (`sqlite` or `postgres`) as explicit resources.
+- For PostgreSQL, a snapshot restores rows and sequence values, not dropped or altered tables: keep down-migrations for schema changes.
 - Seal a tagged, optionally WORM-locked checkpoint immediately before running the migration.
 - Execute the migration inside a Saga transaction (`ure tx begin` / SDK context manager) with health probes asserting application readiness.
 - If health checks fail post-recovery or migration throws, URE reverts both filesystem state and database state cleanly and records the event in the hash-chained audit ledger.

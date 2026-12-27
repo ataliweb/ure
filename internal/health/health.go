@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/universal-recovery-engine/ure/internal/crypto"
-	"github.com/universal-recovery-engine/ure/internal/resource"
+	"github.com/ataliweb/ure/internal/crypto"
+	"github.com/ataliweb/ure/internal/resource"
 )
 
 // Probe defines a post-recovery or rehearsal liveness/integrity probe.
@@ -20,6 +20,8 @@ type Probe struct {
 	Target    string `json:"target"`
 	Expected  string `json:"expected,omitempty"`
 	TimeoutMS int    `json:"timeout_ms,omitempty"`
+	// ExpectedStatus is the exact status an http probe must answer with; 0 accepts any 2xx.
+	ExpectedStatus int `json:"expected_status,omitempty"`
 }
 
 // Result records the outcome of executing a single health probe.
@@ -78,7 +80,13 @@ func (e *Evaluator) RunOne(ctx context.Context, p Probe) Result {
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		_ = resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		statusOK := resp.StatusCode >= 200 && resp.StatusCode < 300
+		want := "200-299"
+		if p.ExpectedStatus != 0 {
+			statusOK = resp.StatusCode == p.ExpectedStatus
+			want = fmt.Sprint(p.ExpectedStatus)
+		}
+		if statusOK {
 			if p.Expected != "" && !strings.Contains(string(body), p.Expected) {
 				res.Message = fmt.Sprintf("HTTP %d missing expected substring %q", resp.StatusCode, p.Expected)
 			} else {
@@ -86,7 +94,7 @@ func (e *Evaluator) RunOne(ctx context.Context, p Probe) Result {
 				res.Message = fmt.Sprintf("HTTP %d OK", resp.StatusCode)
 			}
 		} else {
-			res.Message = fmt.Sprintf("HTTP status %d (expected 200-299)", resp.StatusCode)
+			res.Message = fmt.Sprintf("HTTP status %d (expected %s)", resp.StatusCode, want)
 		}
 
 	case "tcp":
@@ -114,26 +122,44 @@ func (e *Evaluator) RunOne(ctx context.Context, p Probe) Result {
 		}
 
 	case "file_hash":
-		raw, err := os.ReadFile(p.Target)
+		f, err := os.Open(p.Target)
 		if err != nil {
 			res.Message = "read file failed: " + err.Error()
 			break
 		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			res.Message = "not a regular file"
+			break
+		}
 		if p.Expected == "" {
-			if len(raw) > 0 {
+			if info.Size() > 0 {
 				res.Healthy = true
-				res.Message = fmt.Sprintf("file present (%d bytes)", len(raw))
+				res.Message = fmt.Sprintf("file present (%d bytes)", info.Size())
 			} else {
 				res.Message = "file is empty"
 			}
 			break
 		}
-		expected := p.Expected
+		expected := strings.ToLower(p.Expected)
 		if !strings.Contains(expected, ":") {
-			expected = "sha256:" + strings.ToLower(expected)
+			expected = "sha256:" + expected
 		}
-		if err := crypto.VerifyDigest(expected, raw); err != nil {
+		algo, want, err := crypto.ParseDigest(expected)
+		if err != nil {
 			res.Message = err.Error()
+			break
+		}
+		h, err := crypto.NewHasher(algo)
+		if err != nil {
+			res.Message = err.Error()
+			break
+		}
+		if _, err := io.Copy(h, f); err != nil {
+			res.Message = "read file failed: " + err.Error()
+		} else if fmt.Sprintf("%x", h.Sum(nil)) != want {
+			res.Message = "file digest does not match" // the actual one would let callers fingerprint any file
 		} else {
 			res.Healthy = true
 			res.Message = "file digest verified"

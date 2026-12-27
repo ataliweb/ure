@@ -1,4 +1,4 @@
-import { UreError, UrePolicyError } from "./errors.ts";
+import { UreError, UrePolicyError, UreValidationError } from "./errors.ts";
 import {
   type AgentGuardOptions,
   type AuditVerification,
@@ -50,71 +50,119 @@ function asObject(payload: unknown): Record<string, unknown> {
   return { result: payload };
 }
 
-function globToRegExp(glob: string): RegExp {
-  let re = "^";
-  let i = 0;
-  while (i < glob.length) {
-    const ch = glob[i] ?? "";
-    if (ch === "*") {
-      if (glob[i + 1] === "*") {
-        re += ".*";
-        i += 2;
-      } else {
-        re += "[^/]*";
-        i += 1;
-      }
-    } else if (ch === "?") {
-      re += "[^/]";
-      i += 1;
-    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
-      re += `\\${ch}`;
-      i += 1;
-    } else {
-      re += ch;
-      i += 1;
-    }
+function segmentMatches(segment: string, pattern: string): boolean {
+  let re = "";
+  for (const token of pattern.match(/\[\^?[^\]]+\]|[^]/gu) ?? []) {
+    if (token === "*") re += "[^]*";
+    else if (token === "?") re += "[^]";
+    else if (token.startsWith("[") && token.length > 1) {
+      const negate = token.startsWith("[^");
+      const body = token.slice(negate ? 2 : 1, -1).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+      re += `[${negate ? "^" : ""}${body}]`;
+    } else re += token.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
   }
-  return new RegExp(`${re}$`);
+  return new RegExp(`^${re}$`, "u").test(segment);
+}
+
+function segmentsMatch(file: string[], pattern: string[]): boolean {
+  const [first, ...rest] = pattern;
+  if (first === undefined) return file.length === 0;
+  if (first === "**") {
+    return segmentsMatch(file, rest) || (file.length > 0 && segmentsMatch(file.slice(1), pattern));
+  }
+  return file.length > 0 && segmentMatches(file[0]!, first) && segmentsMatch(file.slice(1), rest);
+}
+
+// Same rules as the engine: `*` stays inside a directory, `**` spans any number of them, and a
+// pattern without a slash also matches the file name in any directory.
+function matchesGlob(file: string, glob: string): boolean {
+  let name = file.replaceAll("\\", "/");
+  let pattern = glob.trim().replaceAll("\\", "/");
+  if (process.platform === "win32") {
+    name = name.toLowerCase();
+    pattern = pattern.toLowerCase();
+  }
+  if (!pattern) return false;
+  const parts = name.split("/");
+  return (
+    segmentsMatch(parts, pattern.split("/")) ||
+    (!pattern.includes("/") && segmentsMatch(parts.slice(-1), [pattern]))
+  );
 }
 
 function checkBlastRadius(diff: DiffReport, options: AgentGuardOptions): string[] {
   const violations: string[] = [];
-  const denyGlobs = options.denyGlobs ?? [];
-  const denyMatchers = denyGlobs.map((g) => ({ glob: g, regex: globToRegExp(g) }));
   const touched = [...diff.added, ...diff.modified, ...diff.deleted];
 
   for (const file of touched) {
     const norm = file.replaceAll("\\", "/");
-    for (const matcher of denyMatchers) {
-      if (matcher.regex.test(norm)) {
-        violations.push(`Protected path touched (${matcher.glob}): ${norm}`);
-      }
+    for (const glob of options.denyGlobs ?? []) {
+      if (matchesGlob(norm, glob)) violations.push(`Protected path touched (${glob}): ${norm}`);
     }
   }
+  for (const file of diff.immutableViolations) violations.push(`Immutable path touched: ${file}`);
   if (options.maxDeleted !== undefined && diff.deleted.length > options.maxDeleted) {
     violations.push(
       `Deleted file count ${diff.deleted.length} exceeds maxDeleted=${options.maxDeleted}`,
     );
   }
-  if (
-    options.maxEntropyDelta !== undefined &&
-    diff.entropyDelta > options.maxEntropyDelta
-  ) {
+  // One encrypted file among many barely moves the average, so the worst single file counts too.
+  const entropyDelta = Math.max(diff.entropyDelta, diff.maxFileEntropyDelta);
+  if (options.maxEntropyDelta !== undefined && entropyDelta > options.maxEntropyDelta) {
     violations.push(
-      `Entropy delta ${diff.entropyDelta.toFixed(4)} exceeds maxEntropyDelta=${options.maxEntropyDelta}`,
+      `Entropy delta ${entropyDelta.toFixed(4)} exceeds maxEntropyDelta=${options.maxEntropyDelta}`,
     );
   }
   return violations;
 }
 
+function healthBody(hc: HealthCheck): Record<string, unknown> {
+  return {
+    kind: hc.kind,
+    target: hc.target,
+    ...(hc.expectedStatus !== undefined ? { expected_status: hc.expectedStatus } : {}),
+    ...(hc.timeoutSeconds !== undefined ? { timeout_ms: Math.round(hc.timeoutSeconds * 1000) } : {}),
+  };
+}
+
+// A health check that cannot be passed on must fail loudly: dropping it would report a recovery as
+// healthy although nobody looked.
 function healthCliFlags(checks: HealthCheck[] | undefined, allowTcp: boolean): string[] {
-  if (!checks) return [];
   const flags: string[] = [];
-  for (const c of checks) {
-    if (!c.target) continue;
-    if (c.kind === "http") flags.push("--health-http", c.target);
-    else if (c.kind === "tcp" && allowTcp) flags.push("--health-tcp", c.target);
-    else if (c.kind === "sqlite") flags.push("--health-sqlite", c.target);
+  for (const c of checks ?? []) {
+    if (c.expectedStatus !== undefined || c.timeoutSeconds !== undefined) {
+      throw new UreValidationError("expectedStatus and timeoutSeconds need the HTTP transport (endpoint option).");
+    }
+    if (!c.target || !(c.kind === "http" || c.kind === "sqlite" || (c.kind === "tcp" && allowTcp))) {
+      throw new UreValidationError(`Health check not supported here: kind=${c.kind} target=${c.target}`);
+    }
+    flags.push(`--health-${c.kind}`, c.target);
+  }
+  return flags;
+}
+
+const POLICY_FLAGS: Record<string, string> = {
+  require_approval: "--require-approval",
+  require_signed: "--require-signed",
+  max_recoveries_per_hour: "--max-recoveries-per-hour",
+  retain_count: "--retain-count",
+  retain_max_age_hours: "--retain-max-age-hours",
+  max_entropy_delta: "--max-entropy-delta",
+};
+
+function policyCliFlags(changes: Record<string, unknown>): string[] {
+  const flags: string[] = [];
+  for (const [key, value] of Object.entries(changes)) {
+    if (key === "immutable_globs") {
+      const globs = value as unknown[];
+      if (globs.length === 0) flags.push("--clear-immutable-globs");
+      for (const glob of globs) flags.push("--immutable-glob", String(glob));
+    } else if (Object.hasOwn(POLICY_FLAGS, key)) {
+      flags.push(`${POLICY_FLAGS[key]}=${value}`);
+    } else if (key !== "updated_at") {
+      // updated_at is read-only, but part of what getPolicy() returns.
+      throw new UreValidationError(`Unknown policy setting: ${key}`);
+    }
   }
   return flags;
 }
@@ -231,6 +279,27 @@ export class RecoveryEngine {
     return "ok" in st ? st : { ok: true, ...st };
   }
 
+  /**
+   * Reports interrupted operations and, with `heal`, repairs them. Check `healthy` in the report: an
+   * unhealthy workspace is a result, not an exception.
+   */
+  async doctor(options: { heal?: boolean } = {}): Promise<Record<string, unknown>> {
+    const heal = options.heal ?? false;
+    if (this.mode === "http") {
+      return asObject(await this.transport.requestHttp("POST", "/v1/doctor", { body: { heal } }));
+    }
+    try {
+      return asObject(await this.transport.requestCli(heal ? ["doctor", "--heal"] : ["doctor"]));
+    } catch (err: unknown) {
+      // The CLI prints the report and exits with 1 when the workspace is unhealthy.
+      if (err instanceof UreError && err.details && typeof err.details === "object") {
+        const report = err.details as Record<string, unknown>;
+        if ("healthy" in report && !report["error"]) return report;
+      }
+      throw err;
+    }
+  }
+
   async history(options: { limit?: number } = {}): Promise<Array<Record<string, unknown>>> {
     const res =
       this.mode === "http"
@@ -250,7 +319,7 @@ export class RecoveryEngine {
         id: options.id,
         kind: options.kind,
         path: options.path,
-        exclude: excludes,
+        excludes,
       };
       if (options.dsn !== undefined) body["dsn"] = options.dsn;
       return normalizeResource(await this.transport.requestHttp("POST", "/v1/resources", { body }));
@@ -286,8 +355,9 @@ export class RecoveryEngine {
     if (this.mode === "http") {
       const body: Record<string, unknown> = { label: effectiveLabel, tags };
       if (options.parentId) body["parent_id"] = options.parentId;
-      if (options.signKey) body["sign_key"] = options.signKey;
+      if (options.signKey) body["sign_key_path"] = options.signKey;
       if (options.wormHours !== undefined) body["worm_hours"] = options.wormHours;
+      if (options.resourceIds?.length) body["resource_ids"] = options.resourceIds;
       return normalizeCheckpoint(
         await this.transport.requestHttp("POST", "/v1/checkpoints", { body }),
       );
@@ -298,6 +368,7 @@ export class RecoveryEngine {
     if (options.parentId) args.push("--parent", options.parentId);
     if (options.signKey) args.push("--sign-key", options.signKey);
     if (options.wormHours !== undefined) args.push("--worm-hours", String(options.wormHours));
+    for (const id of options.resourceIds ?? []) args.push("--resource", id);
     return normalizeCheckpoint(await this.transport.requestCli(args));
   }
 
@@ -337,7 +408,7 @@ export class RecoveryEngine {
   ): Promise<VerificationReport> {
     if (this.mode === "http") {
       const body: Record<string, unknown> = {};
-      if (options.pubKey) body["pub_key"] = options.pubKey;
+      if (options.pubKey) body["pub_key_path"] = options.pubKey;
       return normalizeVerification(
         await this.transport.requestHttp(
           "POST",
@@ -355,6 +426,9 @@ export class RecoveryEngine {
     checkpointId: string,
     options: { yes?: boolean } = {},
   ): Promise<Record<string, unknown>> {
+    if (options.yes === false) {
+      throw new UreValidationError("Deleting a checkpoint requires yes: true.");
+    }
     if (this.mode === "http") {
       return asObject(
         await this.transport.requestHttp(
@@ -363,9 +437,19 @@ export class RecoveryEngine {
         ),
       );
     }
-    const args = ["checkpoint", "delete", checkpointId];
-    if (options.yes !== false) args.push("--yes");
-    return asObject(await this.transport.requestCli(args));
+    return asObject(await this.transport.requestCli(["checkpoint", "delete", checkpointId, "--yes"]));
+  }
+
+  /** Deletes the checkpoints that the retention policy no longer keeps. */
+  async prune(options: { dryRun?: boolean } = {}): Promise<Record<string, unknown>> {
+    const dryRun = options.dryRun ?? false;
+    const res =
+      this.mode === "http"
+        ? await this.transport.requestHttp("POST", "/v1/checkpoints/prune", {
+            body: { dry_run: dryRun },
+          })
+        : await this.transport.requestCli(["checkpoint", "prune", dryRun ? "--dry-run" : "--yes"]);
+    return asObject(res);
   }
 
   async gc(options: { dryRun?: boolean } = {}): Promise<Record<string, unknown>> {
@@ -396,13 +480,9 @@ export class RecoveryEngine {
         approve,
         skip_safety: skipSafety,
       };
+      if (options.pubKey) body["pub_key_path"] = options.pubKey;
       if (options.healthChecks?.length) {
-        body["health_checks"] = options.healthChecks.map((hc) => ({
-          kind: hc.kind,
-          target: hc.target,
-          ...(hc.expectedStatus !== undefined ? { expected_status: hc.expectedStatus } : {}),
-          ...(hc.timeoutSeconds !== undefined ? { timeout_seconds: hc.timeoutSeconds } : {}),
-        }));
+        body["health_checks"] = options.healthChecks.map(healthBody);
       }
       return normalizeRecoveryResult(
         await this.transport.requestHttp("POST", "/v1/recovery/execute", { body }),
@@ -411,6 +491,7 @@ export class RecoveryEngine {
     const args = ["recovery", "execute", checkpointId];
     if (approve) args.push("--approve");
     if (skipSafety) args.push("--skip-safety");
+    if (options.pubKey) args.push("--pub-key", options.pubKey);
     args.push(...healthCliFlags(options.healthChecks, true));
     return normalizeRecoveryResult(await this.transport.requestCli(args));
   }
@@ -425,13 +506,9 @@ export class RecoveryEngine {
         checkpoint_id: checkpointId,
         keep_sandbox: keepSandbox,
       };
+      if (options.pubKey) body["pub_key_path"] = options.pubKey;
       if (options.healthChecks?.length) {
-        body["health_checks"] = options.healthChecks.map((hc) => ({
-          kind: hc.kind,
-          target: hc.target,
-          ...(hc.expectedStatus !== undefined ? { expected_status: hc.expectedStatus } : {}),
-          ...(hc.timeoutSeconds !== undefined ? { timeout_seconds: hc.timeoutSeconds } : {}),
-        }));
+        body["health_checks"] = options.healthChecks.map(healthBody);
       }
       return normalizeRehearsal(
         await this.transport.requestHttp("POST", "/v1/recovery/rehearsal", { body }),
@@ -439,6 +516,7 @@ export class RecoveryEngine {
     }
     const args = ["recovery", "rehearsal", checkpointId];
     if (keepSandbox) args.push("--keep-sandbox");
+    if (options.pubKey) args.push("--pub-key", options.pubKey);
     args.push(...healthCliFlags(options.healthChecks, false));
     return normalizeRehearsal(await this.transport.requestCli(args));
   }
@@ -447,17 +525,23 @@ export class RecoveryEngine {
     label: string,
     options: { idempotencyKey?: string } = {},
   ): Promise<TransactionScope> {
+    let res: unknown;
     if (this.mode === "http") {
       const body: Record<string, unknown> = { label };
       if (options.idempotencyKey) body["idempotency_key"] = options.idempotencyKey;
-      const rec = normalizeTransaction(
-        await this.transport.requestHttp("POST", "/v1/transactions", { body }),
-      );
-      return new TransactionScope(this, rec);
+      res = await this.transport.requestHttp("POST", "/v1/transactions", { body });
+    } else {
+      const args = ["tx", "begin", "--label", label];
+      if (options.idempotencyKey) args.push("--idempotency-key", options.idempotencyKey);
+      res = await this.transport.requestCli(args);
     }
-    const args = ["tx", "begin", "--label", label];
-    if (options.idempotencyKey) args.push("--idempotency-key", options.idempotencyKey);
-    const rec = normalizeTransaction(await this.transport.requestCli(args));
+    const rec = normalizeTransaction(res);
+    // A reused idempotency key can name a finished transaction, which protects nothing any more.
+    if (["committed", "aborted", "failed"].includes(rec.status.toLowerCase())) {
+      throw new UreValidationError(
+        `Transaction ${rec.id} is already ${rec.status}; use a new idempotencyKey.`,
+      );
+    }
     return new TransactionScope(this, rec);
   }
 
@@ -481,7 +565,10 @@ export class RecoveryEngine {
         target: options.target,
         method,
       };
-      if (options.payload !== undefined) body["payload"] = options.payload;
+      if (options.payload !== undefined) {
+        body["payload"] =
+          typeof options.payload === "string" ? options.payload : JSON.stringify(options.payload);
+      }
       return asObject(
         await this.transport.requestHttp(
           "POST",
@@ -558,6 +645,12 @@ export class RecoveryEngine {
           await tx.abort({ approve: approveOnAbort });
         } catch (abortErr: unknown) {
           tx.abortError = abortErr;
+          // The caller must learn that its changes are still in place, not only why fn failed.
+          const reason = abortErr instanceof Error ? abortErr.message : String(abortErr);
+          throw new UreError(
+            `Transaction ${tx.txId} failed and could not be rolled back: ${reason}`,
+            { cause: err, details: { txId: tx.txId, abortError: abortErr } },
+          );
         }
       }
       throw err;
@@ -572,29 +665,19 @@ export class RecoveryEngine {
     return asObject(res);
   }
 
+  /** Changes the given settings; settings left out, undefined or null keep their value. */
   async setPolicy(updates: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (this.mode === "http") {
-      return asObject(await this.transport.requestHttp("PUT", "/v1/policy", { body: updates }));
+    const changes = Object.fromEntries(
+      Object.entries(updates).filter(([, value]) => value !== undefined && value !== null),
+    );
+    if ("immutable_globs" in changes && !Array.isArray(changes["immutable_globs"])) {
+      throw new UreValidationError("immutable_globs must be an array of patterns.");
     }
-    const args = ["policy", "set"];
-    const flagMap: Record<string, string> = {
-      require_approval: "--require-approval",
-      require_signed: "--require-signed",
-      max_recoveries_per_hour: "--max-recoveries-per-hour",
-      retain_count: "--retain-count",
-      retain_max_age_hours: "--retain-max-age-hours",
-      max_entropy_delta: "--max-entropy-delta",
-    };
-    for (const [key, value] of Object.entries(updates)) {
-      if (key === "immutable_globs" && Array.isArray(value)) {
-        for (const glob of value) args.push("--immutable-glob", String(glob));
-      } else if (key in flagMap && value !== undefined && value !== null) {
-        const flag = flagMap[key]!;
-        if (typeof value === "boolean") args.push(`${flag}=${value ? "true" : "false"}`);
-        else args.push(flag, String(value));
-      }
-    }
-    return asObject(await this.transport.requestCli(args));
+    return asObject(
+      this.mode === "http"
+        ? await this.transport.requestHttp("PUT", "/v1/policy", { body: changes })
+        : await this.transport.requestCli(["policy", "set", ...policyCliFlags(changes)]),
+    );
   }
 
   async verifyAudit(): Promise<AuditVerification> {
@@ -632,7 +715,16 @@ export class RecoveryEngine {
     }
     args.push(`--auto-revert=${options.autoRevert === false ? "false" : "true"}`);
     args.push("--", ...command);
-    return asObject(await this.transport.requestCli(args));
+    try {
+      return asObject(await this.transport.requestCli(args));
+    } catch (err: unknown) {
+      // The guard exits with the command's own code. Without violations that is a result, not an error.
+      if (err instanceof UreError && err.details && typeof err.details === "object") {
+        const report = err.details as Record<string, unknown>;
+        if (report["baseline_checkpoint_id"] && !report["error"]) return report;
+      }
+      throw err;
+    }
   }
 }
 
@@ -661,11 +753,7 @@ export class AgentSandbox {
       label,
       async (tx) => {
         const result = await fn(tx);
-        const hasChecks =
-          Boolean(opts.denyGlobs?.length) ||
-          opts.maxDeleted !== undefined ||
-          opts.maxEntropyDelta !== undefined;
-        if (hasChecks && tx.checkpointId) {
+        if (tx.checkpointId) {
           const diff = await this.engine.diff(tx.checkpointId, "working");
           const violations = checkBlastRadius(diff, opts);
           if (violations.length > 0) {
