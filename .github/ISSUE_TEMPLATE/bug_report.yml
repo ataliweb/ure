@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a reproducible defect in URE CLI, daemon, MCP server, or SDKs.
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! For security vulnerabilities, please do **not** open a public issue — see `SECURITY.md` or use GitHub Private Vulnerability Reporting.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Core Engine / CLI (`ure`)
+        - HTTP REST Daemon (`ure serve`)
+        - MCP Server (`ure mcp serve`)
+        - Python SDK
+        - TypeScript / Node.js SDK
+        - PHP SDK
+        - Go SDK (`pkg/uresdk`)
+        - Docker / CI / Docs
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: URE Version & OS
+      placeholder: "e.g., ure 0.1.0, Windows 11 amd64 / Ubuntu 24.04 arm64"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps
+      description: Provide exact commands or minimal SDK snippet (redact secrets and tokens).
+      placeholder: |
+        1. ure init --storage ./.ure
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+      description: Include exit code and `--json` output if relevant.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Output / Audit Diagnostics
+      render: shell
+      description: Paste output of `ure doctor` or failing test logs (ensure no credentials are included).

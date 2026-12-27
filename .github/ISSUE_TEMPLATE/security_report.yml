@@ -1,0 +1,16 @@
+name: Security Vulnerability (Private Disclosure Only)
+description: Instructions for responsibly reporting security vulnerabilities — do not post details publicly.
+title: "[Security]: DO NOT SUBMIT PUBLIC DETAILS"
+labels: ["security"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Please Do Not Disclose Vulnerabilities in Public Issues
+
+        To protect Universal Recovery Engine users, please report potential security issues **privately** using:
+
+        1. **GitHub Private Vulnerability Reporting**: Open the repository **Security** tab and click **Report a vulnerability**.
+        2. **Security Policy**: Review [`SECURITY.md`](../../SECURITY.md) for scope, cryptographic threat model boundaries, PGP/contact details, and coordinated disclosure timelines.
+
+        If you believe a public issue was opened accidentally with sensitive details, maintainers will lock and migrate it to a private advisory immediately.

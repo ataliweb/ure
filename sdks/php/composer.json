@@ -1,0 +1,33 @@
+{
+  "name": "universal-recovery-engine/sdk",
+  "description": "Official PHP 8.1+ SDK for Universal Recovery Engine (URE) — dual CLI JSON-IPC & HTTP REST v1 client.",
+  "type": "library",
+  "license": "Apache-2.0",
+  "keywords": ["recovery", "checkpoint", "merkle", "saga", "backup", "ai-agent"],
+  "require": {
+    "php": ">=8.1",
+    "ext-json": "*"
+  },
+  "suggest": {
+    "ext-curl": "Recommended for HTTP REST v1 daemon transport (falls back to PHP streams)."
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^10.5 || ^11.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "Ure\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Ure\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit"
+  },
+  "config": {
+    "sort-packages": true
+  }
+}

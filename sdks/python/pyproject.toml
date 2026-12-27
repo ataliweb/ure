@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ure-sdk"
+version = "0.1.0"
+description = "Official Python SDK for Universal Recovery Engine (URE) — dual CLI JSON-IPC & HTTP REST v1 client with zero runtime dependencies."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Universal Recovery Engine Contributors" }
+]
+keywords = ["recovery", "checkpoint", "backup", "merkle", "saga", "ai-agent", "mcp"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: System :: Archiving :: Backup",
+  "Topic :: System :: Recovery Tools",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["mypy>=1.10", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ure*"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true

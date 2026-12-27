@@ -1,0 +1,38 @@
+cff-version: 1.2.0
+title: "Universal Recovery Engine (URE)"
+message: "If you use Universal Recovery Engine (URE) in research, architecture evaluations, or production reliability documentation, please cite it using the metadata below."
+type: software
+authors:
+  - name: "Universal Recovery Engine Contributors"
+    alias: "ure-maintainers"
+    email: "maintainers@universal-recovery-engine.org"
+version: 0.1.0
+date-released: 2026-12-27
+license: Apache-2.0
+repository-code: "https://github.com/universal-recovery-engine/ure"
+url: "https://github.com/universal-recovery-engine/ure"
+abstract: >-
+  Universal Recovery Engine (URE) is an open-source, self-hosted,
+  language-independent deterministic state capture and crash-only recovery
+  infrastructure. It combines Gear-hash FastCDC Merkle-DAG content-addressed
+  storage, Zstandard compression, cryptographic hash agility (SHA-256 and
+  BLAKE2b-256), Envelope AEAD encryption (AES-256-GCM and XChaCha20-Poly1305),
+  detached Ed25519 manifest signatures, a Write-Ahead Intent Journal (WAIJ)
+  two-phase atomic recovery orchestrator with automatic post-recovery health
+  rollback, distributed Saga compensating transactions, WORM retention locks,
+  Shannon entropy-spike ransomware tripwires, a hash-chained audit ledger, and
+  an embedded Model Context Protocol (MCP) server for deterministic AI agent
+  containment.
+keywords:
+  - recovery-engine
+  - crash-only-recovery
+  - fastcdc
+  - merkle-dag
+  - content-addressed-storage
+  - write-ahead-intent-journal
+  - distributed-sagas
+  - envelope-encryption
+  - ransomware-resilience
+  - model-context-protocol
+  - ai-agent-safety
+  - zero-cgo
