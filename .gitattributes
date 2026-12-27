@@ -1,0 +1,4 @@
+# Same bytes on every platform: gofmt, shell scripts and signed manifests depend on LF.
+* text=auto eol=lf
+*.png binary
+*.ico binary

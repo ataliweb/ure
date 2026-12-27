@@ -415,7 +415,9 @@ func (s *SQLiteStore) CountRecoveriesSince(ctx context.Context, sinceRFC3339 str
 	var cnt int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM operations
-		WHERE kind = 'recovery' AND started_at >= ?`, sinceRFC3339).Scan(&cnt)
+		WHERE kind = 'recovery' AND started_at >= ?
+		AND state NOT IN ('INIT', 'VALIDATING_POLICY')
+		AND error NOT LIKE '`+PolicyRefusedPrefix+`%'`, sinceRFC3339).Scan(&cnt)
 	if err != nil {
 		return 0, uerr.IO("count recoveries", err)
 	}

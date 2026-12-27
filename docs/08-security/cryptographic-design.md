@@ -8,10 +8,10 @@ URE relies exclusively on standard, peer-reviewed cryptographic constructions im
 | --- | --- | --- | --- |
 | **Content Digest & Merkle Tree** | `sha256` (default) or `blake2b-256` | 256-bit output, algorithm-prefixed (`sha256:...` / `blake2b-256:...`) | Chunk addressing, integrity verification, Merkle root |
 | **Digital Signature** | `Ed25519` | 256-bit seed / 64-byte detached signature | Canonical manifest authenticity |
-| **Password-Based KDF** | `Argon2id` | Per-object / envelope random salt, memory-hard derivation -> 256-bit KEK | Derives KEK from `URE_PASSPHRASE` |
+| **Password-Based KDF** | `Argon2id` | Random salt per workspace (`kdf_salt_hex` in `config.json`), memory-hard derivation -> 256-bit KEK | Derives KEK from `URE_PASSPHRASE` |
 | **AEAD Envelope Encryption** | `AES-256-GCM` or `XChaCha20-Poly1305` | 256-bit DEK per object, CSPRNG nonce, AAD binding | Authenticated confidentiality for CAS chunks |
 | **Token Comparison** | `crypto/subtle.ConstantTimeCompare` | Fixed-time byte compare | Bearer auth verification in `ure serve` |
-| **Audit Hash Chain** | `SHA-256` | 256-bit chaining (`seq \|\| ts \|\| action \|\| prev_hash \|\| payload`) | Tamper-evident append-only audit ledger |
+| **Audit Hash Chain** | `SHA-256` | 256-bit chaining (`seq`, `timestamp`, `event_type`, `actor`, `details_json`, `prev_hash`, joined with `\|`) | Tamper-evident append-only audit ledger |
 
 ## Separation of Domains
 
@@ -42,7 +42,7 @@ flowchart TB
 
 ## Algorithm Migration Notes
 
-- Workspaces declare `hash` and `cipher` explicitly in `config.json`.
+- Workspaces declare `hash_algo` and `cipher` explicitly in `config.json`.
 - Hash objects are namespaced by `<algo>/` under `objects/`, preventing collision during future algorithm transitions (see [`ADR-004`](../13-design/architecture-decisions/ADR-004-cryptographic-hash-agility-sha256-blake2b.md)).
 
 ## Related Documents

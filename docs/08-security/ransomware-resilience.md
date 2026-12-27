@@ -29,7 +29,8 @@ H(X) = -sum(p_i * log2(p_i))   for byte values i in 0..255
 When comparing checkpoints (`ure checkpoint diff`), enforcing retention policy (`ure policy set --max-entropy-delta <float>`), or guarding autonomous agents (`ure agent guard --max-entropy-delta <float>`):
 - Large upward entropy jumps (`ΔH > threshold`) signal anomalous mass encryption or binary overwrite.
 - `ure agent guard` reverts unauthorized mutations automatically and exits with code **`5`** (`ERR_POLICY`).
-- Policy enforcement freezes automated retention pruning so encrypted garbage cannot push known-good plaintext checkpoints out of the retention window.
+- With `max_entropy_delta` set, `ure gc` and `ure checkpoint prune` refuse to run when the live data or the newest checkpoint looks encrypted, so it cannot push known-good checkpoints out of the retention window. Files that ransomware **renamed** while encrypting are compared too.
+- Without that policy value nothing is checked: set it.
 
 ### Tuning Entropy Thresholds Honestly
 
@@ -45,7 +46,7 @@ ure checkpoint create \
   --worm-hours 168
 ```
 
-Locked checkpoints cannot be deleted through `ure checkpoint delete` or HTTP `DELETE /v1/checkpoints/{id}` until `worm_until` passes (exit code **`5`**, `ERR_WORM_LOCKED`), and `ure gc` preserves every referenced chunk.
+Locked checkpoints cannot be deleted through `ure checkpoint delete` or HTTP `DELETE /v1/checkpoints/{id}` until `worm_retain_until` passes (exit code **`5`**, `ERR_WORM_LOCKED`), and `ure gc` preserves every referenced chunk.
 
 ## 3. Off-Host Immutability (The Mandatory Root-Compromise Control)
 

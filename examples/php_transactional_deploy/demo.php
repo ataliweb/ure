@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /**
  * Real-world URE PHP 8.1+ SDK demo: transactional release deployment with
- * compensating webhook registration and automatic rollback on failure.
+ * a compensating action and automatic rollback on failure.
  *
  * Prerequisites:
  *   composer install (or register PSR-4 autoloading for Ure\ => sdks/php/src/)
@@ -37,6 +37,8 @@ $envFile = $releaseDir . DIRECTORY_SEPARATOR . 'release.json';
 $stableConfig = json_encode(['version' => '3.2.0', 'maintenance' => false], JSON_PRETTY_PRINT) . "\n";
 file_put_contents($envFile, $stableConfig);
 
+$markerFile = $tmpBase . DIRECTORY_SEPARATOR . 'deploying-3.3.0';
+
 $binary = getenv('URE_BINARY') ?: null;
 $engine = new RecoveryEngine(storage: $storageDir, binaryPath: $binary);
 
@@ -56,16 +58,16 @@ try {
     try {
         $engine->withTransaction(
             label: 'deploy-release-3.3.0',
-            fn: static function (Transaction $tx) use ($envFile): void {
-                // Register idempotent compensating webhook to revert external CDN/cache state
-                // if this deployment fails (external APIs cannot be rolled back by filesystem snapshots).
+            fn: static function (Transaction $tx) use ($envFile, $markerFile): void {
+                // The marker lives outside the protected directory, so restoring the checkpoint does
+                // not remove it: a compensation does. For external systems use kind 'http' with a
+                // webhook that is safe to call twice; an unreachable webhook makes the abort fail.
                 $tx->addCompensation(
-                    name: 'purge-cdn-release',
-                    kind: 'http',
-                    target: 'https://ops.example.invalid/webhooks/rollback-cdn',
-                    method: 'POST',
-                    payload: ['restore_version' => '3.2.0', 'tx_id' => $tx->txId],
+                    name: 'remove-deploy-marker',
+                    kind: 'file_delete',
+                    target: $markerFile,
                 );
+                file_put_contents($markerFile, $tx->txId);
 
                 // Simulate partial release write followed by fatal smoke-check failure
                 file_put_contents($envFile, json_encode(['version' => '3.3.0-broken', 'maintenance' => true]) . "\n");
@@ -82,6 +84,9 @@ try {
     $restored = file_get_contents($envFile);
     if ($restored !== $stableConfig) {
         throw new RuntimeException("Rollback verification failed! Got: {$restored}");
+    }
+    if (file_exists($markerFile)) {
+        throw new RuntimeException('Compensation did not remove the deploy marker');
     }
     echo "      Restored config matches stable v3.2.0 byte-for-byte.\n";
 

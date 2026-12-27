@@ -6,7 +6,7 @@ The URE TypeScript / Node.js SDK targets **Node.js 20+** using native `fetch` (f
 
 ```bash
 cd sdks/typescript
-npm ci
+npm install
 npm run build
 npm test
 ```
@@ -14,12 +14,12 @@ npm test
 ## Quickstart (CLI-IPC Transport)
 
 ```typescript
-import { RecoveryEngine } from "@ure/sdk"; // or relative import from sdks/typescript/dist
+import { RecoveryEngine } from "@universal-recovery-engine/sdk"; // or relative import from sdks/typescript/dist
 
 async function main(): Promise<void> {
   const engine = new RecoveryEngine({
     storage: "./.ure",
-    binary: "ure",
+    binaryPath: "/usr/local/bin/ure", // default: URE_BINARY, ./bin, then PATH
   });
 
   try {
@@ -28,11 +28,10 @@ async function main(): Promise<void> {
       id: "service-config",
       kind: "directory",
       path: "./config",
-      excludes: ["*.tmp"],
+      exclude: ["*.tmp"],
     });
 
-    const checkpoint = await engine.checkpoint({
-      label: "pre-release-2.0",
+    const checkpoint = await engine.checkpoint("pre-release-2.0", {
       tags: { service: "api", env: "staging" },
     });
 
@@ -57,11 +56,11 @@ main().catch((err) => {
 ## HTTP REST v1 Transport Mode
 
 ```typescript
-import { RecoveryEngine } from "@ure/sdk";
+import { RecoveryEngine } from "@universal-recovery-engine/sdk";
 
 const engine = new RecoveryEngine({
-  baseUrl: "http://127.0.0.1:8420",
-  token: process.env.URE_API_TOKEN,
+  endpoint: "http://127.0.0.1:8420",
+  apiToken: process.env.URE_API_TOKEN,
 });
 
 const healthy = await engine.healthCheck();
@@ -73,9 +72,8 @@ console.log({ healthy, count: checkpoints.length, audit });
 ## Scoped Saga Transactions
 
 ```typescript
-const tx = await engine.beginTransaction({
-  label: "api-migration-42",
-  idempotencyKey: "mig-42",
+const tx = await engine.beginTransaction("api-migration-42", {
+  idempotencyKey: `mig-42-${Date.now()}`, // new for every attempt
 });
 
 try {
@@ -92,10 +90,12 @@ try {
 
   await tx.commit();
 } catch (err) {
-  await tx.abort({ approve: true });
+  await tx.abort(true);
   throw err;
 }
 ```
+
+`engine.withTransaction(label, fn)` does the same for you: it commits when `fn` returns and aborts when it throws.
 
 ## Express / Fastify Integration Pattern
 

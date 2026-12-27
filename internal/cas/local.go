@@ -54,8 +54,14 @@ func (s *LocalStore) PutChunk(ctx context.Context, digest string, plaintext []by
 	if err != nil {
 		return 0, false, err
 	}
-	if info, err := os.Stat(dst); err == nil && !info.IsDir() {
-		return info.Size(), true, nil
+	if raw, err := os.ReadFile(dst); err == nil {
+		// Reuse only what still decodes to the same bytes: a new checkpoint must not inherit old damage.
+		if _, derr := s.codec.Decode(digest, raw); derr == nil {
+			return int64(len(raw)), true, nil
+		} else if !s.codec.KeyTrusted() {
+			return 0, false, uerr.Integrity("stored chunk "+digest+" is damaged or was written with another key", derr)
+		}
+		_ = os.Chmod(dst, 0o600) // Windows does not replace read-only files
 	}
 
 	encoded, err := s.codec.Encode(digest, plaintext)
@@ -93,10 +99,12 @@ func (s *LocalStore) PutChunk(ctx context.Context, digest string, plaintext []by
 		return 0, false, uerr.IO("close temp chunk file", err)
 	}
 
-	// Race-safe idempotent commit: if a concurrent writer stored the identical chunk first, reuse it.
 	if err := os.Rename(tmpPath, dst); err != nil {
-		if info, serr := os.Stat(dst); serr == nil && !info.IsDir() {
-			return info.Size(), true, nil
+		// A concurrent writer may have stored the identical chunk first.
+		if raw, rerr := os.ReadFile(dst); rerr == nil {
+			if _, derr := s.codec.Decode(digest, raw); derr == nil {
+				return int64(len(raw)), true, nil
+			}
 		}
 		return 0, false, uerr.IO(fmt.Sprintf("commit chunk %s", digest), err)
 	}

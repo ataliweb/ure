@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/argon2"
@@ -48,6 +49,8 @@ type EnvelopeCipher struct {
 	passphrase    []byte // nil if using masterKey
 	workspaceSalt []byte // cached salt for Argon2id on encrypt
 
+	keyVerified bool // the key matches the workspace's key check value
+
 	mu       sync.RWMutex
 	kekCache map[string][]byte // saltHex -> derived 32-byte KEK
 }
@@ -74,10 +77,20 @@ func NewEnvelopeCipher(cipherName, kdfSaltHex string) (*EnvelopeCipher, error) {
 		}
 		ec.workspaceSalt = salt
 	}
-	if rawKey := os.Getenv("URE_MASTER_KEY"); rawKey != "" {
+	rawKey := os.Getenv("URE_MASTER_KEY")
+	if path := os.Getenv("URE_MASTER_KEY_FILE"); rawKey == "" && path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, uerr.Crypto("read URE_MASTER_KEY_FILE", err)
+		}
+		if rawKey = strings.TrimSpace(string(data)); rawKey == "" {
+			return nil, uerr.Crypto("URE_MASTER_KEY_FILE "+path+" is empty", nil)
+		}
+	}
+	if rawKey != "" {
 		key, err := hex.DecodeString(rawKey)
 		if err != nil || len(key) != 32 {
-			return nil, uerr.Crypto("URE_MASTER_KEY must be a 64-character hex string (32 bytes)", err)
+			return nil, uerr.Crypto("URE_MASTER_KEY (or the content of URE_MASTER_KEY_FILE) must be a 64-character hex string (32 bytes)", err)
 		}
 		ec.masterKey = key
 	} else if pass := os.Getenv("URE_PASSPHRASE"); pass != "" {
@@ -129,6 +142,36 @@ func (e *EnvelopeCipher) CipherName() string {
 // Enabled reports whether encryption is active.
 func (e *EnvelopeCipher) Enabled() bool {
 	return e != nil && e.cipherName != CipherNone
+}
+
+const keyCheckID, keyCheckText = "ure-key-check", "URE key check"
+
+// HasKey reports whether key material was supplied.
+func (e *EnvelopeCipher) HasKey() bool {
+	return e != nil && (len(e.masterKey) > 0 || len(e.passphrase) > 0)
+}
+
+// KeyVerified reports whether CheckKey accepted the key.
+func (e *EnvelopeCipher) KeyVerified() bool { return e != nil && e.keyVerified }
+
+// NewKeyCheck returns a value that lets CheckKey recognize the current key later.
+func (e *EnvelopeCipher) NewKeyCheck() (string, error) {
+	sealed, err := e.Encrypt(keyCheckID, []byte(keyCheckText))
+	return hex.EncodeToString(sealed), err
+}
+
+// CheckKey refuses a key other than the one check was created with. Without it, a mistyped passphrase
+// would only be noticed when a checkpoint is needed.
+func (e *EnvelopeCipher) CheckKey(check string) error {
+	raw, err := hex.DecodeString(check)
+	if err != nil {
+		return uerr.Config("invalid key_check in config", err)
+	}
+	if _, err := e.Decrypt(keyCheckID, raw); err != nil {
+		return uerr.Crypto("the supplied encryption key is not the one this workspace was created with", err)
+	}
+	e.keyVerified = true
+	return nil
 }
 
 // Close zeros cached key material in memory.

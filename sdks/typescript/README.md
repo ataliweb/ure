@@ -40,5 +40,6 @@ await engine.close();
 ## Running Tests
 
 ```bash
-node --test sdks/typescript/tests/sdk.test.mjs
+cd sdks/typescript
+npm test   # set URE_BINARY to include the tests against a real engine
 ```

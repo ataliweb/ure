@@ -92,6 +92,12 @@ func (c *Codec) Close() {
 	}
 }
 
+// KeyTrusted reports whether a chunk that cannot be decoded is certainly damaged, rather than written
+// with a different encryption key.
+func (c *Codec) KeyTrusted() bool {
+	return !c.cipher.Enabled() || c.cipher.KeyVerified()
+}
+
 // Encode compresses (if smaller) and optionally encrypts plaintext bound to digest.
 func (c *Codec) Encode(digest string, plaintext []byte) ([]byte, error) {
 	if len(plaintext) > maxChunkSize {

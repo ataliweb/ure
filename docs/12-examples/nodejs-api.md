@@ -20,17 +20,16 @@ ure serve --addr 127.0.0.1:8420 --token-env URE_API_TOKEN
 
 ```typescript
 import { writeFile } from "node:fs/promises";
-import { RecoveryEngine } from "../sdks/typescript/dist"; // or "@ure/sdk"
+import { RecoveryEngine } from "@universal-recovery-engine/sdk";
 
 const engine = new RecoveryEngine({
-  baseUrl: "http://127.0.0.1:8420",
-  token: process.env.URE_API_TOKEN,
+  endpoint: "http://127.0.0.1:8420",
+  apiToken: process.env.URE_API_TOKEN,
 });
 
 export async function updateApiConfig(nextConfig: Record<string, unknown>): Promise<string> {
   // 1. Seal pre-change checkpoint
-  const chk = await engine.checkpoint({
-    label: "before-api-config-reload",
+  const chk = await engine.checkpoint("before-api-config-reload", {
     tags: { component: "node-api" },
   });
 
@@ -47,7 +46,7 @@ export async function updateApiConfig(nextConfig: Record<string, unknown>): Prom
   } catch (err) {
     await engine.recover(chk.id, {
       approve: true,
-      healthHttp: "http://127.0.0.1:3000/healthz",
+      healthChecks: [{ kind: "http", target: "http://127.0.0.1:3000/healthz" }],
     });
     throw err;
   }

@@ -8,20 +8,27 @@ import (
 	"io"
 
 	"github.com/universal-recovery-engine/ure/internal/checkpoint"
-	"github.com/universal-recovery-engine/ure/internal/config"
 	"github.com/universal-recovery-engine/ure/internal/engine"
+	uerr "github.com/universal-recovery-engine/ure/internal/errors"
 	"github.com/universal-recovery-engine/ure/internal/meta"
 	"github.com/universal-recovery-engine/ure/internal/recovery"
+	"github.com/universal-recovery-engine/ure/internal/version"
 )
 
 // Server implements a line-delimited JSON-RPC 2.0 MCP server over stdio.
 type Server struct {
-	eng *engine.Engine
+	eng           *engine.Engine
+	allowApproval bool
 }
 
 func NewServer(eng *engine.Engine) *Server {
 	return &Server{eng: eng}
 }
+
+// AllowApproval lets tool calls satisfy require_approval and skip the safety checkpoint. It is off by
+// default because the caller is the very agent that approval is meant to hold back; only the operator
+// who starts the server can turn it on.
+func (s *Server) AllowApproval() { s.allowApproval = true }
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -105,7 +112,7 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 				"capabilities":    map[string]any{"tools": map[string]any{}},
 				"serverInfo": map[string]any{
 					"name":    "ure",
-					"version": config.Version,
+					"version": version.Version,
 				},
 			},
 		}
@@ -186,7 +193,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		return s.eng.Status(ctx)
 
 	case "ure_resource_list":
-		return s.eng.Store.ListResources(ctx)
+		return s.eng.ListResourcesRedacted(ctx)
 
 	case "ure_resource_add":
 		var excludes []string
@@ -197,13 +204,25 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 				}
 			}
 		}
-		return s.eng.AddResource(ctx, meta.Resource{
+		if !s.allowApproval {
+			// Pointing an existing ID elsewhere, or excluding files from it, would quietly end their protection.
+			if _, err := s.eng.Store.GetResource(ctx, str("id")); err == nil {
+				return nil, uerr.Policy("resource " + str("id") + " already exists; changing it needs a human decision: run 'ure resource add' yourself, or start the server with 'ure mcp serve --allow-approve'")
+			} else if !uerr.IsCode(err, uerr.CodeNotFound) {
+				return nil, err
+			}
+		}
+		added, err := s.eng.AddResource(ctx, meta.Resource{
 			ID:       str("id"),
 			Kind:     str("kind"),
 			Path:     str("path"),
 			Excludes: excludes,
 			DSN:      str("dsn"),
 		}, "", "mcp")
+		if err != nil {
+			return nil, err
+		}
+		return engine.RedactResource(*added), nil
 
 	case "ure_checkpoint_create":
 		tags := map[string]string{}
@@ -246,6 +265,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		})
 
 	case "ure_recovery_execute":
+		if !s.allowApproval && (boolVal("approve") || boolVal("skip_safety")) {
+			return nil, uerr.Policy("approve and skip_safety need a human decision: run 'ure recovery execute' yourself, or start the server with 'ure mcp serve --allow-approve'")
+		}
 		return s.eng.ExecuteRecovery(ctx, recovery.ExecuteOptions{
 			CheckpointID: str("checkpoint_id"),
 			Approve:      boolVal("approve"),
@@ -335,8 +357,8 @@ func listTools() []toolDef {
 			Description: "Execute crash-safe two-phase WAIJ recovery with automatic safety checkpoint.",
 			InputSchema: objSchema(map[string]any{
 				"checkpoint_id": map[string]any{"type": "string"},
-				"approve":       map[string]any{"type": "boolean"},
-				"skip_safety":   map[string]any{"type": "boolean"},
+				"approve":       map[string]any{"type": "boolean", "description": "Refused unless the operator started the server with --allow-approve"},
+				"skip_safety":   map[string]any{"type": "boolean", "description": "Refused unless the operator started the server with --allow-approve"},
 			}, []string{"checkpoint_id"}),
 		},
 		{

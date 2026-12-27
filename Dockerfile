@@ -5,8 +5,9 @@
 # ---------------------------------------------------------------------------
 FROM golang:1.26-alpine AS builder
 
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+# BuildKit sets these to the platform of the image; a default value here would override it.
+ARG TARGETOS
+ARG TARGETARCH
 ARG VERSION=0.1.0
 ARG COMMIT=dev
 ARG BUILD_DATE=unknown
@@ -58,4 +59,6 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8420/v1/healthz >/dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/ure"]
-CMD ["serve", "--addr", "127.0.0.1:8420"]
+# Inside a container loopback is unreachable from outside, so listen on all interfaces and
+# publish the port on the host loopback only: docker run -p 127.0.0.1:8420:8420 ...
+CMD ["serve", "--init", "--addr", "0.0.0.0:8420"]

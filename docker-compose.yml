@@ -3,10 +3,10 @@
 # Default (daemon only, loopback-bound):
 #   URE_API_TOKEN=$(openssl rand -hex 32) docker compose up -d
 #
-# With S3-compatible MinIO Object-Lock backend:
+# With a MinIO server for the S3 backend (also set the URE_S3_* variables below):
 #   docker compose --profile storage up -d
 #
-# With PostgreSQL backend for distributed metadata testing:
+# With a PostgreSQL server for metadata (also set URE_POSTGRES_DSN):
 #   docker compose --profile postgres up -d
 #
 # With all optional profiles:
@@ -33,7 +33,18 @@ services:
       # Set URE_API_TOKEN in your environment or .env before exposing beyond localhost.
       # When omitted, URE auto-generates a 256-bit token in /data/.ure/api.token.
       URE_API_TOKEN: ${URE_API_TOKEN:-}
-    command: ["serve", "--addr", "0.0.0.0:8420", "--token-env", "URE_API_TOKEN"]
+      # Rehearsal sandboxes can be larger than the /tmp tmpfs below.
+      TMPDIR: /data
+      # Optional backends; leave empty for local storage. With the bundled profiles use:
+      #   URE_S3_ENDPOINT=http://minio:9000 URE_S3_BUCKET=ure-cas-worm URE_S3_ACCESS_KEY_ID=... URE_S3_SECRET_ACCESS_KEY=...
+      #   URE_POSTGRES_DSN=postgres://ure:<password>@postgres:5432/ure
+      URE_S3_ENDPOINT: ${URE_S3_ENDPOINT:-}
+      URE_S3_BUCKET: ${URE_S3_BUCKET:-}
+      URE_S3_REGION: ${URE_S3_REGION:-}
+      URE_S3_ACCESS_KEY_ID: ${URE_S3_ACCESS_KEY_ID:-}
+      URE_S3_SECRET_ACCESS_KEY: ${URE_S3_SECRET_ACCESS_KEY:-}
+      URE_POSTGRES_DSN: ${URE_POSTGRES_DSN:-}
+    command: ["serve", "--init", "--addr", "0.0.0.0:8420", "--token-env", "URE_API_TOKEN"]
     ports:
       # Bound strictly to host loopback by default.
       - "127.0.0.1:8420:8420"

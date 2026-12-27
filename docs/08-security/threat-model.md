@@ -9,7 +9,7 @@ This threat model analyzes assets, adversaries, trust boundaries, attack vectors
 3. **Immutable CAS chunks** (`<storage>/objects/...`).
 4. **Cryptographic secrets**: external KEK (`URE_PASSPHRASE` / `URE_MASTER_KEY_FILE`), Ed25519 private signing key (`keys/ed25519.key`), HTTP Bearer token (`api.token` / `URE_API_TOKEN`), database DSNs.
 5. **WAIJ crash-recovery journals** (`<storage>/journal/*.json`) and pinned safety checkpoints.
-6. **Hash-chained audit ledger** (`audit_log` in `metadata.db`).
+6. **Hash-chained audit ledger** (`audit` in `metadata.db`).
 
 ## Adversary Profiles
 
@@ -26,7 +26,7 @@ This threat model analyzes assets, adversaries, trust boundaries, attack vectors
 
 | Threat Vector | Relevant Adversaries | URE Countermeasure | Residual Risk / Honest Limit |
 | --- | --- | --- | --- |
-| **T1: Torn recovery on crash (`SIGKILL`/power loss)** | A1 | 12-state WAIJ journal, `.ure/staging/<op_id>/`, pinned safety baseline, `ure doctor --heal` | Cross-device swap relies on replay window; Windows open handles can stall swap |
+| **T1: Torn recovery on crash (`SIGKILL`/power loss)** | A1 | 12-state WAIJ journal, `.ure/staging/<op_id>/`, pinned safety baseline, `ure doctor --heal` | Windows open handles can stall swap |
 | **T2: Bit-rot or tampered CAS chunk** | A4 | Pre-restore digest verification (`sha256` / `blake2b-256`) failing closed with exit `4` | Requires off-host replica to actually recover uncorrupted bytes |
 | **T3: Forged / substituted manifest** | A4 | Detached Ed25519 signatures (`.sig`) + `--require-signed=true` policy | Requires protecting `ed25519.key` separately from restore host |
 | **T4: Stolen backup medium / cloud leak** | A4 | Envelope AEAD (`aes-256-gcm` / `xchacha20-poly1305`) + AAD binding + external KEK | Metadata (`metadata.db`, paths, labels, sizes) remains unencrypted |

@@ -9,8 +9,9 @@ const Redacted = "[REDACTED]"
 
 var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9\-._~+/]+=*`),
-	regexp.MustCompile(`(?i)(postgres(?:ql)?://[^:/\s]+:)([^@\s]+)(@)`),
-	regexp.MustCompile(`(?i)((?:password|passphrase|token|secret|api_key|apikey|access_key|master_key|private_key)\s*[=:]\s*)([^\s&"',;]+)`),
+	// Greedy up to the last @ before a space, slash or quote: passwords may contain @ themselves.
+	regexp.MustCompile(`(?i)([a-z][a-z0-9+.\-]*://[^:/@\s]*:)([^\s/"']+)(@)`),
+	regexp.MustCompile(`(?i)((?:password|passphrase|token|secret|api_key|apikey|access_key|master_key|private_key)["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s&"',;]+)`),
 	regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?)([^"',}\s]+)`),
 }
 

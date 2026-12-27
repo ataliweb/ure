@@ -8,7 +8,7 @@ Bu rehberde **Universal Recovery Engine (URE) v0.1.0** ikili dosyasını Windows
 
 ## Ön Koşullar
 
-- **Kaynaktan derlemek için:** Go `1.24+` (C/C++ derleyicisi, `gcc` veya MSVC **gerekmez**; `CGO_ENABLED=0` ile saf statik ikili dosya derlenir).
+- **Kaynaktan derlemek için:** Go `1.26+` (C/C++ derleyicisi, `gcc` veya MSVC **gerekmez**; `CGO_ENABLED=0` ile saf statik ikili dosya derlenir).
 - **Konteynerle çalıştırmak için:** Docker Engine `24+` (isteğe bağlı Docker Compose).
 - **SDK kullanımı için:** Python `3.10+`, Node.js `20+` veya PHP `8.1+` (CLI ikili dosyası ile iletişim kurmak için `ure` komutunun `PATH` üzerinde olması veya tam yolunun verilmesi yeterlidir).
 
@@ -32,7 +32,8 @@ go build -trimpath -ldflags="-s -w" -o bin\ure.exe .\cmd\ure
 
 # İsteğe bağlı: bin klasörünü kullanıcı PATH değişkenine ekleyin
 $binDir = (Resolve-Path .\bin).Path
-[Environment]::SetEnvironmentVariable("Path", "$env:Path;$binDir", "User")
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+[Environment]::SetEnvironmentVariable("Path", "$userPath;$binDir", "User")   # yeni terminalde geçerli olur
 ```
 
 > [!NOTE]
@@ -87,9 +88,9 @@ docker run --rm -v "$(pwd):/workspace" -w /workspace ure:0.1.0 version
 docker run -d --name ure-daemon \
   -p 127.0.0.1:8420:8420 \
   -e URE_API_TOKEN="degistirin-en-az-32-karakter-rastgele-token" \
-  -v "$(pwd)/.ure:/workspace/.ure" \
+  -v ure_data:/data \
   -v "$(pwd)/config:/workspace/config" \
-  ure:0.1.0 serve --addr 0.0.0.0:8420 --token-env URE_API_TOKEN
+  ure:0.1.0 serve --init --addr 0.0.0.0:8420 --token-env URE_API_TOKEN
 
 # Sağlık kontrolü (kimlik doğrulama gerektirmez)
 curl -s http://127.0.0.1:8420/v1/healthz
@@ -182,7 +183,7 @@ JSON otomasyon çıktısı almak için `--json` bayrağını ekleyin:
 ure checkpoint list --json
 ```
 
-Oluşturulan kontrol noktasının kimliğini (örneğin `cp_01...`) bir değişkene alıp derinlemesine bütünlük ve imza doğrulaması yapın:
+Oluşturulan kontrol noktasının kimliğini (örneğin `chk-20261227T002500Z-a1b2c3d4`) bir değişkene alıp derinlemesine bütünlük ve imza doğrulaması yapın:
 
 ```bash
 CP_ID="<olusan-checkpoint-id>"

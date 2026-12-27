@@ -37,6 +37,9 @@ dev = ["mypy>=1.10", "ruff>=0.6"]
 where = ["."]
 include = ["ure*"]
 
+[tool.setuptools.package-data]
+ure = ["py.typed"]
+
 [tool.mypy]
 python_version = "3.10"
 strict = true

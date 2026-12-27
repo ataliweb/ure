@@ -10,13 +10,13 @@ Thank you for contributing to Universal Recovery Engine (URE). Every pull reques
 
 ## Development Environment Setup
 
-### Core Engine (Go 1.24+, Zero-CGO)
+### Core Engine (Go 1.26+, Zero-CGO)
 
 URE deliberately uses `CGO_ENABLED=0` with pure-Go SQLite (`modernc.org/sqlite`), pure-Go PostgreSQL (`github.com/jackc/pgx/v5`), and pure-Go Zstandard (`klauspost/compress/zstd`). No GCC, Clang, or MSVC toolchain is required.
 
 | Tool | Minimum Version | Purpose |
 | --- | --- | --- |
-| Go | `1.24+` | Core engine, CLI (`cmd/ure`), Go SDK (`pkg/uresdk`) |
+| Go | `1.26+` | Core engine, CLI (`cmd/ure`), Go SDK (`pkg/uresdk`) |
 | Python | `3.10+` | Python SDK (`sdks/python/`), E2E & MCP verification |
 | Node.js | `20+` | TypeScript / Node.js SDK (`sdks/typescript/`) |
 | PHP | `8.1+` | PHP SDK (`sdks/php/`), Composer validation |
@@ -72,8 +72,12 @@ go test -bench=. -benchmem ./...
 The Python SDK has zero mandatory third-party runtime dependencies.
 
 ```bash
-python3 -m unittest discover -s sdks/python/tests -v
+make test-python
+# or, with an up-to-date bin/ure:
+URE_BINARY="$PWD/bin/ure" python3 -m unittest discover -s sdks/python/tests -v
 ```
+
+Without `URE_BINARY` the tests that need a running server are skipped. The same holds for the other SDKs.
 
 ### 3. TypeScript / Node.js SDK (`sdks/typescript/`)
 
@@ -89,7 +93,7 @@ npm test
 ```bash
 cd sdks/php
 composer validate --strict
-php -l src/*.php
+composer install
 composer test
 ```
 

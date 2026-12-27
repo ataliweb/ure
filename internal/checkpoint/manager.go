@@ -3,10 +3,12 @@ package checkpoint
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -47,6 +49,9 @@ func NewManager(layout config.Layout, cfg *config.Config, store meta.MetadataSto
 	}
 }
 
+// StorageDir returns the root of the workspace, which is never part of a resource.
+func (m *Manager) StorageDir() string { return m.layout.Root }
+
 type CreateOptions struct {
 	Label              string
 	Tags               map[string]string
@@ -54,6 +59,7 @@ type CreateOptions struct {
 	SignKeyPath        string
 	WormHours          int
 	ResourceIDs        []string
+	AllowMissing       bool // Skip resources whose path no longer exists (recovery safety checkpoints of deleted data).
 	AllowCorruptSQLite bool // Used strictly by recovery pre-safety checkpoints so corrupt DBs don't block recovery.
 	CorrelationID      string
 	Actor              string
@@ -116,7 +122,13 @@ type GCReport struct {
 	ReclaimedDigests []string `json:"reclaimed_digests,omitempty"`
 }
 
+// maxWormHours (100 years) keeps the retention time from overflowing into the past.
+const maxWormHours = 100 * 366 * 24
+
 func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*meta.CheckpointRecord, *Manifest, error) {
+	if opts.WormHours < 0 || opts.WormHours > maxWormHours {
+		return nil, nil, uerr.InvalidInputf("worm_hours must be between 0 and %d", maxWormHours)
+	}
 	resources, err := m.store.ListResources(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -130,7 +142,11 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*meta.Checkpo
 		for _, r := range resources {
 			if want[r.ID] {
 				filtered = append(filtered, r)
+				delete(want, r.ID)
 			}
+		}
+		for id := range want {
+			return nil, nil, uerr.NotFoundf("resource %q is not registered", id)
 		}
 		resources = filtered
 	}
@@ -185,14 +201,23 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*meta.Checkpo
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
+		if opts.AllowMissing && resourceMissing(res) {
+			continue
+		}
 		switch res.Kind {
 		case "sqlite":
 			tmpSnap := filepath.Join(m.layout.StagingDir(), "snap-"+chkID+"-"+res.ID+".db")
 			var snapPath string
 			var schemaHash string
+			dbMode := uint32(0o644)
+			if fi, err := os.Stat(res.Path); err == nil {
+				dbMode = uint32(fi.Mode().Perm())
+			}
 			info, serr := resource.SnapshotSQLite(ctx, res.Path, tmpSnap)
 			if serr != nil {
-				if !opts.AllowCorruptSQLite {
+				// Only damage justifies a raw copy. A locked database must stop the recovery instead: the
+				// copy could be torn, and its application is still running.
+				if !opts.AllowCorruptSQLite || !uerr.IsCode(serr, uerr.CodeIntegrity) {
 					return nil, nil, serr
 				}
 				// Preserve raw forensic bytes when capturing a pre-recovery safety point of a corrupt DB.
@@ -205,7 +230,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*meta.Checkpo
 				snapPath = tmpSnap
 				schemaHash = info.SchemaHash
 			}
-			fe, storedDelta, cerr := m.ingestFile(ctx, res.ID, filepath.Base(res.Path), snapPath, 0o644, now.UnixNano(), nil, seenChunks, &mu)
+			fe, storedDelta, cerr := m.ingestFile(ctx, res.ID, filepath.Base(res.Path), snapPath, dbMode, now.UnixNano(), nil, seenChunks, &mu)
 			if snapPath == tmpSnap {
 				_ = os.Remove(tmpSnap)
 			}
@@ -229,7 +254,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*meta.Checkpo
 
 		case "postgres":
 			tmpSnap := filepath.Join(m.layout.StagingDir(), "snap-"+chkID+"-"+res.ID+".pg.json")
-			info, serr := resource.SnapshotPostgres(ctx, res.DSN, tmpSnap, false)
+			info, serr := resource.SnapshotPostgres(ctx, res.DSN, tmpSnap)
 			if serr != nil {
 				return nil, nil, serr
 			}
@@ -258,7 +283,20 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*meta.Checkpo
 			})
 
 		default:
-			rootDir, scanned, serr := resource.ScanResource(res, m.cfg.SymlinkPolicy)
+			rootDir, scanned, serr := resource.ScanResource(res, m.cfg.SymlinkPolicy, m.layout.Root)
+			if serr != nil && opts.AllowMissing {
+				// Untrusted code may have planted symlinks the policy refuses. They must not block the
+				// recovery that removes them, so the safety checkpoint leaves symlinks out.
+				if rootDir, scanned, serr = resource.ScanResource(res, resource.SymlinkAny, m.layout.Root); serr == nil {
+					regular := scanned[:0]
+					for _, sf := range scanned {
+						if !sf.IsSymlink {
+							regular = append(regular, sf)
+						}
+					}
+					scanned = regular
+				}
+			}
 			if serr != nil {
 				return nil, nil, serr
 			}
@@ -408,7 +446,11 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*meta.Checkpo
 	if opts.WormHours > 0 {
 		if rc, ok := m.cas.(cas.RetentionCapable); ok {
 			for d := range seenChunks {
-				_ = rc.SetRetention(ctx, d, wormTime, "GOVERNANCE")
+				if err := rc.SetRetention(ctx, d, wormTime, "GOVERNANCE"); err != nil {
+					_ = os.Remove(mPath)
+					_ = os.Remove(m.layout.ManifestSigPath(chkID))
+					return nil, nil, err
+				}
 			}
 		}
 	}
@@ -479,6 +521,7 @@ func (m *Manager) ingestFile(
 						seenChunks[c.Digest] = true
 					}
 					mu.Unlock()
+					prev.Mode = mode
 					return prev, 0, nil
 				}
 			}
@@ -546,16 +589,17 @@ func (m *Manager) ingestFile(
 	}, storedDelta, nil
 }
 
+// LoadManifest reads the manifest of a recorded checkpoint. The path is derived from the workspace
+// rather than taken from the record, so that a workspace which was moved keeps working.
 func (m *Manager) LoadManifest(ctx context.Context, id string) (*Manifest, []byte, error) {
-	rec, err := m.store.GetCheckpoint(ctx, id)
-	if err != nil {
+	if _, err := m.store.GetCheckpoint(ctx, id); err != nil {
 		return nil, nil, err
 	}
-	path := rec.ManifestPath
-	if path == "" {
-		path = m.layout.ManifestPath(id)
+	man, raw, err := ReadManifest(m.layout.ManifestPath(id))
+	if err == nil && man.ID != id {
+		return nil, nil, uerr.Integrity(fmt.Sprintf("manifest of checkpoint %s belongs to %q", id, man.ID), nil)
 	}
-	return ReadManifest(path)
+	return man, raw, err
 }
 
 func (m *Manager) List(ctx context.Context) ([]meta.CheckpointRecord, error) {
@@ -567,7 +611,7 @@ func (m *Manager) Inspect(ctx context.Context, id string) (*InspectResult, error
 	if err != nil {
 		return nil, err
 	}
-	man, _, err := ReadManifest(rec.ManifestPath)
+	man, _, err := m.LoadManifest(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -605,10 +649,17 @@ func (m *Manager) Delete(ctx context.Context, id string, corrID, actor string) e
 	if policy.IsWORMLocked(rec.WormRetainUntil, time.Now().UTC()) {
 		return uerr.WORMLocked(fmt.Sprintf("checkpoint %s is WORM-locked until %s", id, rec.WormRetainUntil))
 	}
+	inUse, err := m.checkpointsInUse(ctx)
+	if err != nil {
+		return err
+	}
+	if why := inUse[id]; why != "" {
+		return uerr.Policy(fmt.Sprintf("checkpoint %s is still needed by %s", id, why))
+	}
 	if err := m.store.DeleteCheckpoint(ctx, id); err != nil {
 		return err
 	}
-	_ = os.Remove(rec.ManifestPath)
+	_ = os.Remove(m.layout.ManifestPath(id))
 	_ = os.Remove(m.layout.ManifestSigPath(id))
 	if m.audit != nil {
 		_, _ = m.audit.Log(ctx, corrID, "checkpoint.delete", actor, map[string]any{
@@ -619,6 +670,20 @@ func (m *Manager) Delete(ctx context.Context, id string, corrID, actor string) e
 }
 
 func (m *Manager) Verify(ctx context.Context, id, pubKeyPath string) (*VerifyReport, error) {
+	pol, err := m.store.GetPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return m.verify(ctx, id, pubKeyPath, pol.RequireSigned)
+}
+
+// VerifyOwnBaseline checks a checkpoint the engine captured itself for a guard session or transaction.
+// Such baselines are unsigned, so require_signed does not apply; every other check does.
+func (m *Manager) VerifyOwnBaseline(ctx context.Context, id string) (*VerifyReport, error) {
+	return m.verify(ctx, id, "", false)
+}
+
+func (m *Manager) verify(ctx context.Context, id, pubKeyPath string, requireSigned bool) (*VerifyReport, error) {
 	rec, err := m.store.GetCheckpoint(ctx, id)
 	if err != nil {
 		return nil, err
@@ -628,7 +693,7 @@ func (m *Manager) Verify(ctx context.Context, id, pubKeyPath string) (*VerifyRep
 		Valid:        true,
 	}
 
-	man, rawManifest, err := ReadManifest(rec.ManifestPath)
+	man, rawManifest, err := m.LoadManifest(ctx, id)
 	if err != nil {
 		report.Valid = false
 		report.Errors = append(report.Errors, err.Error())
@@ -652,15 +717,17 @@ func (m *Manager) Verify(ctx context.Context, id, pubKeyPath string) (*VerifyRep
 	}
 
 	// 2. Signature verification (if pubKeyPath provided, policy requires it, or .sig exists).
-	pol, _ := m.store.GetPolicy(ctx)
 	sigPath := m.layout.ManifestSigPath(id)
 	_, sigStatErr := os.Stat(sigPath)
 	sigExists := sigStatErr == nil
-	needSig := pubKeyPath != "" || (pol != nil && pol.RequireSigned) || sigExists || rec.Signed
+	needSig := pubKeyPath != "" || requireSigned || sigExists || rec.Signed
 
 	if needSig {
 		sigOK := false
 		keyPath := pubKeyPath
+		if keyPath == "" {
+			keyPath = os.Getenv("URE_TRUSTED_PUBKEY")
+		}
 		if keyPath == "" {
 			keyPath = m.layout.DefaultPubKey()
 		}
@@ -777,24 +844,42 @@ func (m *Manager) Diff(ctx context.Context, baseID, targetIDOrWorking string) (*
 
 	baseMap := toMap(baseMan)
 	targetMap := make(map[string]fileSnapshot)
-	var targetAvgEntropy float64
 
 	if targetIDOrWorking == "working" {
 		resources, rerr := m.store.ListResources(ctx)
 		if rerr != nil {
 			return nil, rerr
 		}
-		var entSum float64
-		var entBytes int64
+		inBase := make(map[string]bool, len(baseMan.Resources))
+		for _, r := range baseMan.Resources {
+			inBase[r.ID] = true
+		}
 		for _, res := range resources {
+			if !inBase[res.ID] {
+				continue // the checkpoint says nothing about it, and a recovery would not touch it
+			}
 			if res.Kind == "sqlite" {
-				info, herr := os.Stat(res.Path)
-				if herr != nil {
+				if resourceMissing(res) {
 					continue
 				}
-				d, e, ferr := hashAndEntropyFile(m.cfg.HashAlgo, res.Path)
+				// Checkpoints hold a consistent snapshot, not the raw file, so compare like with like.
+				// A database that cannot be snapshotted is compared raw and shows up as modified.
+				suffix, rerr := crypto.RandomHex(4)
+				if rerr != nil {
+					return nil, rerr
+				}
+				src := filepath.Join(m.layout.StagingDir(), "diff-"+suffix+".db")
+				defer os.Remove(src)
+				if _, serr := resource.SnapshotSQLite(ctx, res.Path, src); serr != nil {
+					src = res.Path
+				}
+				info, herr := os.Stat(src)
+				if herr != nil {
+					return nil, uerr.IO("stat "+src, herr)
+				}
+				d, e, ferr := HashFile(m.cfg.HashAlgo, src)
 				if ferr != nil {
-					continue
+					return nil, ferr
 				}
 				rel := filepath.Base(res.Path)
 				targetMap[res.ID+"\x00"+rel] = fileSnapshot{
@@ -804,20 +889,39 @@ func (m *Manager) Diff(ctx context.Context, baseID, targetIDOrWorking string) (*
 					contentDigest: d,
 					entropy:       e,
 				}
-				entSum += e * float64(info.Size())
-				entBytes += info.Size()
 				continue
 			}
 			if res.Kind == "postgres" {
-				// Copy base reference so postgres resources without live export aren't falsely flagged deleted.
+				suffix, rerr := crypto.RandomHex(4)
+				if rerr != nil {
+					return nil, rerr
+				}
+				src := filepath.Join(m.layout.StagingDir(), "diff-"+suffix+".pg.json")
+				defer os.Remove(src)
+				if _, serr := resource.SnapshotPostgres(ctx, res.DSN, src); serr != nil {
+					return nil, serr
+				}
+				d, e, ferr := HashFile(m.cfg.HashAlgo, src)
+				if ferr != nil {
+					return nil, ferr
+				}
+				info, herr := os.Stat(src)
+				if herr != nil {
+					return nil, uerr.IO("stat "+src, herr)
+				}
 				for k, v := range baseMap {
 					if v.resID == res.ID {
+						v.size, v.contentDigest, v.entropy = info.Size(), d, e
 						targetMap[k] = v
 					}
 				}
 				continue
 			}
-			_, scanned, serr := resource.ScanResource(res, m.cfg.SymlinkPolicy)
+			if resourceMissing(res) {
+				continue // every checkpointed file is then reported as deleted
+			}
+			// Report whatever is there, including links the policy refuses, instead of failing on it.
+			_, scanned, serr := resource.ScanResource(res, resource.SymlinkAny, m.layout.Root)
 			if serr != nil {
 				return nil, serr
 			}
@@ -831,7 +935,7 @@ func (m *Manager) Diff(ctx context.Context, baseID, targetIDOrWorking string) (*
 					}
 					continue
 				}
-				d, e, ferr := hashAndEntropyFile(m.cfg.HashAlgo, sf.AbsPath)
+				d, e, ferr := HashFile(m.cfg.HashAlgo, sf.AbsPath)
 				if ferr != nil {
 					return nil, ferr
 				}
@@ -842,14 +946,7 @@ func (m *Manager) Diff(ctx context.Context, baseID, targetIDOrWorking string) (*
 					contentDigest: d,
 					entropy:       e,
 				}
-				if sf.Size > 0 {
-					entSum += e * float64(sf.Size)
-					entBytes += sf.Size
-				}
 			}
-		}
-		if entBytes > 0 {
-			targetAvgEntropy = math.Round((entSum/float64(entBytes))*10000) / 10000
 		}
 	} else {
 		tgtMan, _, terr := m.LoadManifest(ctx, targetIDOrWorking)
@@ -857,8 +954,30 @@ func (m *Manager) Diff(ctx context.Context, baseID, targetIDOrWorking string) (*
 			return nil, terr
 		}
 		targetMap = toMap(tgtMan)
-		targetAvgEntropy = tgtMan.AvgEntropy
 	}
+	// Only resources present on both sides are comparable: covering another resource is not a change.
+	resourcesOf := func(files map[string]fileSnapshot) map[string]bool {
+		ids := make(map[string]bool)
+		for _, f := range files {
+			ids[f.resID] = true
+		}
+		return ids
+	}
+	average := func(files map[string]fileSnapshot, other map[string]bool) float64 {
+		var sum, bytes float64
+		for _, f := range files {
+			if other[f.resID] {
+				sum += f.entropy * float64(f.size)
+				bytes += float64(f.size)
+			}
+		}
+		if bytes == 0 {
+			return 0
+		}
+		return math.Round(sum/bytes*10000) / 10000
+	}
+	baseAvgEntropy := average(baseMap, resourcesOf(targetMap))
+	targetAvgEntropy := average(targetMap, resourcesOf(baseMap))
 
 	report := &DiffReport{
 		BaseID:        baseID,
@@ -866,9 +985,9 @@ func (m *Manager) Diff(ctx context.Context, baseID, targetIDOrWorking string) (*
 		Added:         []DiffEntry{},
 		Modified:      []DiffEntry{},
 		Deleted:       []DiffEntry{},
-		EntropyBefore: baseMan.AvgEntropy,
+		EntropyBefore: baseAvgEntropy,
 		EntropyAfter:  targetAvgEntropy,
-		EntropyDelta:  math.Round((targetAvgEntropy-baseMan.AvgEntropy)*10000) / 10000,
+		EntropyDelta:  math.Round((targetAvgEntropy-baseAvgEntropy)*10000) / 10000,
 	}
 
 	var changedPaths []string
@@ -923,6 +1042,8 @@ func (m *Manager) Diff(ctx context.Context, baseID, targetIDOrWorking string) (*
 		}
 	}
 
+	maxFileDelta = math.Max(maxFileDelta, renamedEntropyDelta(report.Added, report.Deleted))
+
 	sort.Slice(report.Added, func(i, j int) bool { return report.Added[i].RelPath < report.Added[j].RelPath })
 	sort.Slice(report.Modified, func(i, j int) bool { return report.Modified[i].RelPath < report.Modified[j].RelPath })
 	sort.Slice(report.Deleted, func(i, j int) bool { return report.Deleted[i].RelPath < report.Deleted[j].RelPath })
@@ -956,6 +1077,178 @@ func (m *Manager) Diff(ctx context.Context, baseID, targetIDOrWorking string) (*
 	return report, nil
 }
 
+// renamedEntropyDelta finds files that were encrypted under a new name, which a comparison by path sees
+// as one deleted and one added file: "a.txt" becoming "a.txt.locked" or "a.locked", or many files
+// replaced by high-entropy ones with unrelated names.
+func renamedEntropyDelta(added, deleted []DiffEntry) float64 {
+	if len(added) == 0 || len(deleted) == 0 {
+		return 0
+	}
+	stem := func(e DiffEntry) string {
+		dir, base := path.Split(e.RelPath)
+		name, _, _ := strings.Cut(strings.TrimLeft(base, "."), ".")
+		return e.ResourceID + "\x00" + dir + name
+	}
+	before := make(map[string]float64, len(deleted))
+	var sum float64
+	for _, d := range deleted {
+		k := stem(d)
+		if old, ok := before[k]; !ok || d.EntropyBefore < old {
+			before[k] = d.EntropyBefore
+		}
+		sum += d.EntropyBefore
+	}
+	mean := sum / float64(len(deleted))
+	const minBytes = 512 // the entropy of very small files says nothing
+	var maxDelta, addedSum float64
+	high := 0
+	for _, a := range added {
+		if a.BytesAfter < minBytes {
+			continue
+		}
+		if old, ok := before[stem(a)]; ok {
+			maxDelta = math.Max(maxDelta, a.EntropyAfter-old)
+		}
+		if a.EntropyAfter > 7.5 {
+			high++
+			addedSum += a.EntropyAfter
+		}
+	}
+	if len(deleted) >= 5 && high*2 >= len(deleted) {
+		maxDelta = math.Max(maxDelta, addedSum/float64(high)-mean)
+	}
+	return math.Round(maxDelta*10000) / 10000
+}
+
+// checkEntropyTripwire refuses to discard data while the live files, or the newest checkpoint, look
+// encrypted compared with older states. what names the refused operation.
+func (m *Manager) checkEntropyTripwire(ctx context.Context, pol *meta.Policy, newest string, older []string, what string) error {
+	if pol.MaxEntropyDelta <= 0 {
+		return nil
+	}
+	check := func(base, target string) error {
+		diff, err := m.Diff(ctx, base, target)
+		if err != nil {
+			return uerr.Wrap(uerr.CodeFor(err), uerr.ExitCodeFor(err), what+" refused: entropy tripwire could not be evaluated", err)
+		}
+		if diff.EntropySpikeDetected {
+			return uerr.Policy(fmt.Sprintf(
+				"%s frozen by entropy-spike ransomware tripwire (%s -> %s: delta=%.3f, max_file_delta=%.3f, threshold=%.3f)",
+				what, base, target, diff.EntropyDelta, diff.MaxFileEntropyDelta, pol.MaxEntropyDelta,
+			))
+		}
+		return nil
+	}
+	if err := check(newest, "working"); err != nil {
+		return err
+	}
+	for _, id := range older {
+		if err := check(id, newest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkpointsInUse maps checkpoints that an unfinished transaction or recovery depends on to the reason.
+func (m *Manager) checkpointsInUse(ctx context.Context) (map[string]string, error) {
+	inUse := make(map[string]string)
+	txs, err := m.store.ListTransactions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, tx := range txs {
+		if tx.Status == "active" || tx.Status == "failed" {
+			inUse[tx.BaselineCheckpointID] = "transaction " + tx.ID + " (" + tx.Status + ")"
+		}
+	}
+	ops, err := m.store.ListOperations(ctx, math.MaxInt32)
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range ops {
+		if op.State == "COMMITTED" || op.State == "ROLLED_BACK" || strings.HasPrefix(op.Error, "superseded by ") {
+			continue
+		}
+		reason := "unfinished recovery " + op.OpID + " (" + op.State + ")"
+		inUse[op.TargetCheckpointID] = reason
+		inUse[op.PreRecoveryCheckpointID] = reason
+	}
+	delete(inUse, "")
+	return inUse, nil
+}
+
+// PruneReport lists the checkpoints that the retention policy removes and the ones it had to keep.
+type PruneReport struct {
+	DryRun    bool              `json:"dry_run"`
+	Kept      int               `json:"kept"`
+	Pruned    []string          `json:"pruned"`
+	Protected map[string]string `json:"protected"`
+}
+
+// Prune applies the retention policy: the newest retain_count checkpoints always stay, and older ones
+// are deleted once they exceed retain_max_age_hours (0 = no age requirement). WORM-locked checkpoints
+// and those in use stay regardless. retain_count 0 disables pruning.
+func (m *Manager) Prune(ctx context.Context, dryRun bool, corrID, actor string) (*PruneReport, error) {
+	pol, err := m.store.GetPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if pol.RetainCount <= 0 {
+		return nil, uerr.InvalidInput("retention is disabled: set 'ure policy set --retain-count <n>' first")
+	}
+	cps, err := m.store.ListCheckpoints(ctx)
+	if err != nil {
+		return nil, err
+	}
+	inUse, err := m.checkpointsInUse(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(cps, func(i, j int) bool { return cps[i].CreatedAt > cps[j].CreatedAt })
+	now := time.Now().UTC()
+	rep := &PruneReport{DryRun: dryRun, Pruned: []string{}, Protected: map[string]string{}}
+	var candidates []string
+	for i, cp := range cps {
+		if i < pol.RetainCount {
+			rep.Kept++
+			continue
+		}
+		if pol.RetainMaxAgeHours > 0 {
+			created, perr := time.Parse(time.RFC3339Nano, cp.CreatedAt)
+			if perr != nil || now.Sub(created) < time.Duration(pol.RetainMaxAgeHours)*time.Hour {
+				rep.Kept++
+				continue
+			}
+		}
+		why := inUse[cp.ID]
+		if policy.IsWORMLocked(cp.WormRetainUntil, now) {
+			why = "WORM-locked until " + cp.WormRetainUntil
+		}
+		if why != "" {
+			rep.Kept++
+			rep.Protected[cp.ID] = why
+			continue
+		}
+		candidates = append(candidates, cp.ID)
+	}
+	if len(candidates) > 0 {
+		// The newest checkpoint may already hold encrypted files, and these may be the last good copies.
+		if err := m.checkEntropyTripwire(ctx, pol, cps[0].ID, candidates, "prune"); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range candidates {
+		if !dryRun {
+			if err := m.Delete(ctx, id, corrID, actor); err != nil {
+				return rep, err
+			}
+		}
+		rep.Pruned = append(rep.Pruned, id)
+	}
+	return rep, nil
+}
+
 // GC performs safe mark-and-sweep garbage collection of unreferenced CAS chunks.
 // Refuses to prune if an active ransomware entropy spike is detected against the latest checkpoint.
 func (m *Manager) GC(ctx context.Context, dryRun bool, corrID, actor string) (*GCReport, error) {
@@ -968,16 +1261,9 @@ func (m *Manager) GC(ctx context.Context, dryRun bool, corrID, actor string) (*G
 		return nil, err
 	}
 
-	// Entropy-spike ransomware tripwire: freeze pruning if working tree shows anomalous encryption!
-	if len(checkpoints) > 0 && pol.MaxEntropyDelta > 0 {
-		latest := checkpoints[0]
-		if diff, derr := m.Diff(ctx, latest.ID, "working"); derr == nil {
-			if diff.EntropySpikeDetected {
-				return nil, uerr.Policy(fmt.Sprintf(
-					"GC frozen by entropy-spike ransomware tripwire (delta=%.3f, max_file_delta=%.3f, threshold=%.3f)",
-					diff.EntropyDelta, diff.MaxFileEntropyDelta, pol.MaxEntropyDelta,
-				))
-			}
+	if len(checkpoints) > 0 {
+		if err := m.checkEntropyTripwire(ctx, pol, checkpoints[0].ID, nil, "GC"); err != nil {
+			return nil, err
 		}
 	}
 
@@ -988,7 +1274,7 @@ func (m *Manager) GC(ctx context.Context, dryRun bool, corrID, actor string) (*G
 		if policy.IsWORMLocked(cp.WormRetainUntil, now) {
 			protectedWORM++
 		}
-		man, _, merr := ReadManifest(cp.ManifestPath)
+		man, _, merr := m.LoadManifest(ctx, cp.ID)
 		if merr != nil {
 			return nil, uerr.Integrity("GC aborted: cannot read live manifest "+cp.ID, merr)
 		}
@@ -1033,7 +1319,17 @@ func (m *Manager) GC(ctx context.Context, dryRun bool, corrID, actor string) (*G
 	return report, nil
 }
 
-func hashAndEntropyFile(algo, path string) (string, float64, error) {
+// resourceMissing reports whether a file-based resource no longer exists on disk.
+func resourceMissing(res meta.Resource) bool {
+	if res.Kind == "postgres" {
+		return false
+	}
+	_, err := os.Lstat(res.Path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// HashFile returns the digest and the Shannon entropy of a file.
+func HashFile(algo, path string) (string, float64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, uerr.IO("open file for diff "+path, err)

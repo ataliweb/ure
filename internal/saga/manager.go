@@ -7,13 +7,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/universal-recovery-engine/ure/internal/audit"
 	"github.com/universal-recovery-engine/ure/internal/checkpoint"
@@ -21,6 +23,7 @@ import (
 	uerr "github.com/universal-recovery-engine/ure/internal/errors"
 	"github.com/universal-recovery-engine/ure/internal/meta"
 	"github.com/universal-recovery-engine/ure/internal/recovery"
+	"github.com/universal-recovery-engine/ure/internal/resource"
 )
 
 // Manager coordinates Recovery Transactions and Distributed Sagas with LIFO compensations.
@@ -55,6 +58,9 @@ func (m *Manager) Begin(ctx context.Context, label, idempotencyKey, corrID, acto
 			return nil, err
 		}
 		if existing != nil {
+			if existing.Status != "active" {
+				return nil, uerr.InvalidInputf("idempotency key %q belongs to transaction %s, which is already %s; use a new key for new work", idempotencyKey, existing.ID, existing.Status)
+			}
 			return existing, nil
 		}
 	}
@@ -114,6 +120,35 @@ func (m *Manager) AddCompensation(ctx context.Context, txID, name, kind, target,
 	if target == "" {
 		return nil, uerr.InvalidInput("compensation target is required")
 	}
+	// Reject what could only fail later, when the abort needs it.
+	switch kind {
+	case "http":
+		if u, perr := url.Parse(target); perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, uerr.InvalidInputf("http compensation target %q must be an absolute http(s) URL", target)
+		}
+	case "file_delete":
+		// The abort may run from another working directory.
+		if target, err = filepath.Abs(target); err != nil {
+			return nil, uerr.InvalidInputf("invalid file_delete target: %v", err)
+		}
+	case "sql":
+		if !strings.HasPrefix(target, "sqlite:") && !strings.HasPrefix(target, "postgres:") && !strings.HasPrefix(target, "postgresql:") {
+			return nil, uerr.InvalidInput("sql compensation target must be sqlite:<path> or a postgres:// DSN")
+		}
+		if strings.TrimSpace(payload) == "" {
+			return nil, uerr.InvalidInput("sql compensation requires a payload with the SQL statement")
+		}
+		if p, ok := strings.CutPrefix(target, "sqlite:"); ok {
+			abs, aerr := filepath.Abs(p)
+			if aerr != nil {
+				return nil, uerr.InvalidInputf("invalid sqlite target: %v", aerr)
+			}
+			target = "sqlite:" + abs
+		}
+	}
+	if err := m.checkLocalTarget(kind, target); err != nil {
+		return nil, err
+	}
 	if kind == "http" && method == "" {
 		method = http.MethodPost
 	}
@@ -126,6 +161,19 @@ func (m *Manager) AddCompensation(ctx context.Context, txID, name, kind, target,
 		Payload: payload,
 		Status:  "pending",
 	})
+}
+
+// checkLocalTarget keeps compensations away from the workspace itself: editing its database or deleting
+// its files would bypass retention, WORM locks and the audit ledger.
+func (m *Manager) checkLocalTarget(kind, target string) error {
+	p, isSQLite := strings.CutPrefix(target, "sqlite:")
+	if kind != "file_delete" && (kind != "sql" || !isSQLite) {
+		return nil
+	}
+	if _, inside := resource.RelInside(m.checkpoints.StorageDir(), p); inside {
+		return uerr.Policy("compensation target lies inside the URE storage directory: " + p)
+	}
+	return nil
 }
 
 func (m *Manager) Commit(ctx context.Context, txID, corrID, actor string) (*meta.TransactionRecord, error) {
@@ -161,8 +209,13 @@ func (m *Manager) Abort(ctx context.Context, txID string, approve bool, corrID, 
 		comps, _ := m.store.ListCompensations(ctx, txID)
 		return &AbortResult{Transaction: tx, Compensations: comps}, nil
 	}
-	if tx.Status != "active" {
+	// A failed abort can be repeated once its cause is fixed.
+	if tx.Status != "active" && tx.Status != "failed" {
 		return nil, uerr.InvalidInputf("transaction %s is %s (cannot abort)", txID, tx.Status)
+	}
+	// Compensations have external effects, so refuse before the first one runs rather than after the last.
+	if err := m.recovery.CheckOwnBaselinePolicy(ctx, approve); err != nil {
+		return nil, err
 	}
 
 	comps, err := m.store.ListCompensations(ctx, txID)
@@ -170,10 +223,15 @@ func (m *Manager) Abort(ctx context.Context, txID string, approve bool, corrID, 
 		return nil, err
 	}
 
+	// Results must be recorded even when the caller goes away, or a retry would repeat finished steps.
+	durable := context.WithoutCancel(ctx)
 	var compErrs []string
 	// Strict LIFO execution order.
 	for i := len(comps) - 1; i >= 0; i-- {
 		c := &comps[i]
+		if c.Status == "executed" {
+			continue
+		}
 		cerr := m.executeCompensationWithRetry(ctx, *c)
 		if cerr != nil {
 			c.Status = "failed"
@@ -183,13 +241,16 @@ func (m *Manager) Abort(ctx context.Context, txID string, approve bool, corrID, 
 			c.Status = "executed"
 			c.Error = ""
 		}
-		_ = m.store.UpdateCompensation(ctx, *c)
+		if uerr := m.store.UpdateCompensation(durable, *c); uerr != nil {
+			compErrs = append(compErrs, fmt.Sprintf("%s: record result: %v", c.Name, uerr))
+		}
 	}
 
 	recReport, recErr := m.recovery.Execute(ctx, recovery.ExecuteOptions{
 		CheckpointID:  tx.BaselineCheckpointID,
 		Approve:       approve,
 		SkipSafety:    true,
+		OwnBaseline:   true,
 		CorrelationID: corrID,
 		Actor:         actor,
 	})
@@ -209,10 +270,10 @@ func (m *Manager) Abort(ctx context.Context, txID string, approve bool, corrID, 
 		tx.Status = "aborted"
 		tx.Error = ""
 	}
-	_ = m.store.UpdateTransaction(ctx, *tx)
+	storeErr := m.store.UpdateTransaction(durable, *tx)
 
 	if m.audit != nil {
-		_, _ = m.audit.Log(ctx, corrID, "tx.abort", actor, map[string]any{
+		_, _ = m.audit.Log(durable, corrID, "tx.abort", actor, map[string]any{
 			"tx_id":                  tx.ID,
 			"status":                 tx.Status,
 			"baseline_checkpoint_id": tx.BaselineCheckpointID,
@@ -231,7 +292,7 @@ func (m *Manager) Abort(ctx context.Context, txID string, approve bool, corrID, 
 	if len(compErrs) > 0 {
 		return res, uerr.Internal(tx.Error, nil)
 	}
-	return res, nil
+	return res, storeErr
 }
 
 func (m *Manager) List(ctx context.Context) ([]meta.TransactionRecord, error) {
@@ -258,6 +319,9 @@ func (m *Manager) executeCompensationWithRetry(ctx context.Context, c meta.Compe
 }
 
 func (m *Manager) executeCompensation(ctx context.Context, c meta.CompensationRecord) error {
+	if err := m.checkLocalTarget(c.Kind, c.Target); err != nil {
+		return err
+	}
 	switch c.Kind {
 	case "http":
 		var body io.Reader
@@ -305,10 +369,22 @@ func (m *Manager) executeCompensation(ctx context.Context, c meta.CompensationRe
 				return err
 			}
 			defer db.Close()
-			_, err = db.ExecContext(ctx, c.Payload)
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			// Without ATTACH the statement can only reach the database it names.
+			if _, err := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_ATTACHED, 0); err != nil {
+				return err
+			}
+			_, err = conn.ExecContext(ctx, c.Payload)
 			return err
 		}
-		dsn := strings.TrimPrefix(c.Target, "postgres:")
+		dsn := c.Target
+		if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+			dsn = strings.TrimPrefix(dsn, "postgres:") // postgres:<keyword/value DSN>
+		}
 		conn, err := pgx.Connect(ctx, dsn)
 		if err != nil {
 			return err

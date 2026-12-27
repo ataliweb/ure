@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import fnmatch
 import functools
 import inspect
+import os
+import re
 from collections.abc import Callable, Sequence
 from typing import Any, ParamSpec, TypeVar
 
@@ -16,29 +17,83 @@ P = ParamSpec("P")
 R = TypeVar("R")
 
 
-def _check_blast_radius(
+def _segment_matches(segment: str, pattern: str) -> bool:
+    out = ""
+    for token in re.findall(r"\[\^?[^\]]+\]|.", pattern, re.DOTALL):
+        if token == "*":
+            out += ".*"
+        elif token == "?":
+            out += "."
+        elif len(token) > 1:
+            negate = token.startswith("[^")
+            body = re.sub(r"([^\w-])", r"\\\1", token[2 if negate else 1 : -1])
+            out += f"[{'^' if negate else ''}{body}]"
+        else:
+            out += re.escape(token)
+    return re.fullmatch(out, segment, re.DOTALL) is not None
+
+
+def _segments_match(path: list[str], pattern: list[str]) -> bool:
+    if not pattern:
+        return not path
+    if pattern[0] == "**":
+        return _segments_match(path, pattern[1:]) or (
+            bool(path) and _segments_match(path[1:], pattern)
+        )
+    return (
+        bool(path)
+        and _segment_matches(path[0], pattern[0])
+        and _segments_match(path[1:], pattern[1:])
+    )
+
+
+def _matches_glob(path: str, pattern: str) -> bool:
+    """Same rules as the engine: `*` stays inside a directory, `**` spans any number of them, and a
+    pattern without a slash also matches the file name in any directory."""
+    path = path.replace("\\", "/")
+    pattern = pattern.strip().replace("\\", "/")
+    if os.name == "nt":
+        path, pattern = path.lower(), pattern.lower()
+    if not pattern:
+        return False
+    parts = path.split("/")
+    return _segments_match(parts, pattern.split("/")) or (
+        "/" not in pattern and _segments_match(parts[-1:], [pattern])
+    )
+
+
+def _enforce_blast_radius(
     diff: DiffReport,
     *,
     deny_globs: Sequence[str],
     max_deleted: int | None,
     max_entropy_delta: float | None,
-) -> list[str]:
+) -> None:
     violations: list[str] = []
     touched = [*diff.added, *diff.modified, *diff.deleted]
     for path in touched:
         norm = path.replace("\\", "/")
         for pattern in deny_globs:
-            if fnmatch.fnmatch(norm, pattern):
+            if _matches_glob(norm, pattern):
                 violations.append(f"Protected path touched ({pattern}): {norm}")
+    for path in diff.immutable_violations:
+        violations.append(f"Immutable path touched: {path}")
     if max_deleted is not None and len(diff.deleted) > max_deleted:
         violations.append(
             f"Deleted file count {len(diff.deleted)} exceeds max_deleted={max_deleted}"
         )
-    if max_entropy_delta is not None and diff.entropy_delta > max_entropy_delta:
+    # One encrypted file among many barely moves the average, so the worst single file counts too.
+    entropy_delta = max(diff.entropy_delta, diff.max_file_entropy_delta)
+    if max_entropy_delta is not None and entropy_delta > max_entropy_delta:
         violations.append(
-            f"Entropy delta {diff.entropy_delta:.4f} exceeds max_entropy_delta={max_entropy_delta}"
+            f"Entropy delta {entropy_delta:.4f} exceeds max_entropy_delta={max_entropy_delta}"
         )
-    return violations
+    if violations:
+        raise UrePolicyError(
+            "Agent blast-radius policy violation: " + "; ".join(violations),
+            code="ERR_BLAST_RADIUS",
+            details={"violations": violations},
+        )
 
 
 class AgentGuard:
@@ -76,23 +131,21 @@ class AgentGuard:
                 self.reverted = True
             return False
 
-        if self.deny_globs or self.max_deleted is not None or self.max_entropy_delta is not None:
+        try:
             if self.tx.checkpoint_id:
                 self.diff_report = self.engine.diff(self.tx.checkpoint_id, "working")
-                violations = _check_blast_radius(
+                _enforce_blast_radius(
                     self.diff_report,
                     deny_globs=self.deny_globs,
                     max_deleted=self.max_deleted,
                     max_entropy_delta=self.max_entropy_delta,
                 )
-                if violations:
-                    self.tx.abort(approve=self.approve_on_abort)
-                    self.reverted = True
-                    raise UrePolicyError(
-                        "Agent blast-radius policy violation: " + "; ".join(violations),
-                        code="ERR_BLAST_RADIUS",
-                        details={"violations": violations},
-                    )
+        except BaseException:
+            # Changes that cannot be inspected cannot be trusted either.
+            if not self.tx.closed:
+                self.tx.abort(approve=self.approve_on_abort)
+                self.reverted = True
+            raise
 
         if not self.tx.closed:
             self.tx.commit()
@@ -134,23 +187,21 @@ class AsyncAgentGuard:
                 self.reverted = True
             return False
 
-        if self.deny_globs or self.max_deleted is not None or self.max_entropy_delta is not None:
+        try:
             if self.tx.checkpoint_id:
                 self.diff_report = await self.engine.diff(self.tx.checkpoint_id, "working")
-                violations = _check_blast_radius(
+                _enforce_blast_radius(
                     self.diff_report,
                     deny_globs=self.deny_globs,
                     max_deleted=self.max_deleted,
                     max_entropy_delta=self.max_entropy_delta,
                 )
-                if violations:
-                    await self.tx.abort(approve=self.approve_on_abort)
-                    self.reverted = True
-                    raise UrePolicyError(
-                        "Agent blast-radius policy violation: " + "; ".join(violations),
-                        code="ERR_BLAST_RADIUS",
-                        details={"violations": violations},
-                    )
+        except BaseException:
+            # Changes that cannot be inspected cannot be trusted either.
+            if not self.tx.closed:
+                await self.tx.abort(approve=self.approve_on_abort)
+                self.reverted = True
+            raise
 
         if not self.tx.closed:
             await self.tx.commit()

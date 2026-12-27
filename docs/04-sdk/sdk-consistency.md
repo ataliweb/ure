@@ -9,7 +9,7 @@ All four URE SDKs (Go, Python, TypeScript/Node.js, PHP) implement the same seman
 
 ## 2. Explicit Resource Registration
 
-SDKs must never automatically register `"."` or `cwd` on initialization. Every resource must be registered explicitly via `register_resource` / `registerResource` with a unique `id`, valid `kind` (`file`, `directory`, `sqlite`, `postgres`, `custom`), and explicit `path` (plus optional `excludes` and `dsn`).
+SDKs must never automatically register `"."` or `cwd` on initialization. Every resource must be registered explicitly via `register_resource` / `registerResource` with a unique `id`, valid `kind` (`file`, `directory`, `sqlite`, `postgres`, `custom`), and explicit `path` (plus optional `exclude` and `dsn`).
 
 ## 3. Dual-Mode Parity
 
@@ -32,7 +32,8 @@ Methods supported in CLI-IPC mode must also work identically over HTTP REST v1 (
 
 - Always pass arguments as structured `argv` arrays (`execFile` / `subprocess.run(..., shell=False)` / `proc_open($cmdArray)`), **never** shell-interpolated command strings.
 - Always append `--json` and parse strictly from `stdout`; read diagnostics only from `stderr`.
-- Enforce explicit timeouts and clean cancellation on `close()`.
+- No default timeout: killing the engine in the middle of a recovery is worse than waiting. Callers may set one.
+- Options the CLI cannot express must raise a validation error, never be dropped.
 
 ## 6. Secret Hygiene
 

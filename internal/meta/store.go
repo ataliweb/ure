@@ -116,6 +116,10 @@ type AuditEntry struct {
 	EntryHash     string `json:"entry_hash"`
 }
 
+// PolicyRefusedPrefix starts the error of recoveries that policy refused before they did anything.
+// They do not count towards max_recoveries_per_hour.
+const PolicyRefusedPrefix = "policy refused: "
+
 // MetadataStore abstracts SQLite WAL and PostgreSQL persistence backends.
 type MetadataStore interface {
 	Close() error

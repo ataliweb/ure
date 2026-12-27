@@ -22,6 +22,7 @@ import (
 	"github.com/universal-recovery-engine/ure/internal/recovery"
 	"github.com/universal-recovery-engine/ure/internal/resource"
 	"github.com/universal-recovery-engine/ure/internal/saga"
+	"github.com/universal-recovery-engine/ure/internal/version"
 )
 
 // Metrics stores atomic counters exposed in Prometheus exposition format.
@@ -78,12 +79,11 @@ type StatusReport struct {
 	Healthy         bool   `json:"healthy"`
 }
 
-// Init creates a brand-new URE workspace at opts.StorageDir and returns the opened Engine.
+// Init creates a URE workspace at opts.StorageDir and returns the opened Engine. Repeating it with the
+// same options opens the existing workspace unchanged; anything else is refused,
+// because replacing the configuration (and its KDF salt) would make existing checkpoints unreadable.
 func Init(ctx context.Context, opts InitOptions) (*Engine, error) {
 	layout := config.NewLayout(opts.StorageDir)
-	if err := layout.EnsureDirs(); err != nil {
-		return nil, err
-	}
 	cfg := config.Default()
 	cfg.StorageDir = layout.Root
 	if opts.HashAlgo != "" {
@@ -104,12 +104,43 @@ func Init(ctx context.Context, opts InitOptions) (*Engine, error) {
 	if opts.PostgresDSN != "" {
 		cfg.PostgresDSN = opts.PostgresDSN
 	}
+	if _, err := os.Stat(layout.ConfigPath()); err == nil {
+		eng, err := Open(ctx, layout.Root)
+		if err != nil {
+			return nil, err
+		}
+		have := eng.Config
+		differs := func(asked, have string) bool { return asked != "" && asked != have }
+		if differs(opts.HashAlgo, have.HashAlgo) || differs(opts.Cipher, have.Cipher) || differs(opts.Compression, have.Compression) {
+			_ = eng.Close()
+			return nil, uerr.InvalidInputf("workspace %s is already initialized with hash=%s cipher=%s compression=%s",
+				layout.Root, have.HashAlgo, have.Cipher, have.Compression)
+		}
+		return eng, nil
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if err := layout.EnsureDirs(); err != nil {
+		return nil, err
+	}
 	if cfg.Cipher != crypto.CipherNone && cfg.KDFSaltHex == "" {
 		salt, err := crypto.RandomHex(16)
 		if err != nil {
 			return nil, err
 		}
 		cfg.KDFSaltHex = salt
+	}
+	ec, err := crypto.NewEnvelopeCipher(cfg.Cipher, cfg.KDFSaltHex)
+	if err != nil {
+		return nil, err
+	}
+	if ec.Enabled() && ec.HasKey() {
+		cfg.KeyCheck, err = ec.NewKeyCheck()
+	}
+	ec.Close()
+	if err != nil {
+		return nil, err
 	}
 	if err := config.Save(layout, cfg); err != nil {
 		return nil, err
@@ -159,6 +190,10 @@ func Open(ctx context.Context, storageDir string) (*Engine, error) {
 
 	ec, err := crypto.NewEnvelopeCipher(cfg.Cipher, cfg.KDFSaltHex)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkKey(cfg, ec); err != nil {
+		ec.Close()
 		return nil, err
 	}
 	codec, err := cas.NewCodec(cfg.Compression, ec)
@@ -228,6 +263,15 @@ func Open(ctx context.Context, storageDir string) (*Engine, error) {
 	}, nil
 }
 
+// checkKey refuses a wrong key right away. Without a key the workspace still opens, for commands that
+// do not read or write protected content.
+func checkKey(cfg *config.Config, ec *crypto.EnvelopeCipher) error {
+	if cfg.KeyCheck == "" || !ec.Enabled() || !ec.HasKey() {
+		return nil
+	}
+	return ec.CheckKey(cfg.KeyCheck)
+}
+
 // OpenWithCipher opens an existing workspace injecting an explicit EnvelopeCipher (for embedded SDK / tests).
 func OpenWithCipher(ctx context.Context, storageDir string, ec *crypto.EnvelopeCipher) (*Engine, error) {
 	eng, err := Open(ctx, storageDir)
@@ -235,6 +279,10 @@ func OpenWithCipher(ctx context.Context, storageDir string, ec *crypto.EnvelopeC
 		return nil, err
 	}
 	if ec != nil {
+		if err := checkKey(eng.Config, ec); err != nil {
+			_ = eng.Close()
+			return nil, err
+		}
 		eng.Cipher.Close()
 		eng.Cipher = ec
 		_ = eng.CAS.Close()
@@ -361,7 +409,7 @@ func (e *Engine) Status(ctx context.Context) (*StatusReport, error) {
 		casBackend = "s3"
 	}
 	return &StatusReport{
-		Version:         config.Version,
+		Version:         version.Version,
 		StorageDir:      e.Layout.Root,
 		HashAlgo:        e.Config.HashAlgo,
 		Cipher:          e.Config.Cipher,
@@ -377,8 +425,22 @@ func (e *Engine) Status(ctx context.Context) (*StatusReport, error) {
 	}, nil
 }
 
+// RedactResource hides the password inside a resource's DSN, for output to clients and agents.
+func RedactResource(r meta.Resource) meta.Resource {
+	r.DSN = crypto.ScrubString(r.DSN)
+	return r
+}
+
+func (e *Engine) ListResourcesRedacted(ctx context.Context) ([]meta.Resource, error) {
+	list, err := e.Store.ListResources(ctx)
+	for i := range list {
+		list[i] = RedactResource(list[i])
+	}
+	return list, err
+}
+
 func (e *Engine) AddResource(ctx context.Context, r meta.Resource, corrID, actor string) (*meta.Resource, error) {
-	if err := resource.ValidateResource(&r); err != nil {
+	if err := resource.ValidateResource(&r, e.Layout.Root); err != nil {
 		return nil, err
 	}
 	r.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -423,6 +485,79 @@ func (e *Engine) CreateCheckpoint(ctx context.Context, opts checkpoint.CreateOpt
 	}
 	e.Metrics.CheckpointsCreated.Add(1)
 	return rec, man, nil
+}
+
+// The methods below take the write lock and audit changes that the lower layers do not.
+
+func (e *Engine) AddCompensation(ctx context.Context, txID, name, kind, target, method, payload, corrID, actor string) (*meta.CompensationRecord, error) {
+	var c *meta.CompensationRecord
+	err := e.WithWriteLock(func() error {
+		var cerr error
+		if c, cerr = e.Saga.AddCompensation(ctx, txID, name, kind, target, method, payload); cerr != nil {
+			return cerr
+		}
+		_, cerr = e.Audit.Log(ctx, corrID, "tx.compensate", actor, map[string]any{"tx_id": txID, "name": name, "kind": kind, "target": crypto.ScrubString(target)})
+		return cerr
+	})
+	return c, err
+}
+
+func (e *Engine) CommitTransaction(ctx context.Context, txID, corrID, actor string) (*meta.TransactionRecord, error) {
+	var tx *meta.TransactionRecord
+	err := e.WithWriteLock(func() error {
+		var cerr error
+		tx, cerr = e.Saga.Commit(ctx, txID, corrID, actor)
+		return cerr
+	})
+	return tx, err
+}
+
+func (e *Engine) SetPolicy(ctx context.Context, p meta.Policy, corrID, actor string) error {
+	return e.WithWriteLock(func() error {
+		before, err := e.Policy.Get(ctx)
+		if err != nil {
+			return err
+		}
+		if err := e.Policy.Set(ctx, p); err != nil {
+			return err
+		}
+		_, err = e.Audit.Log(ctx, corrID, "policy.set", actor, map[string]any{"before": before, "after": p})
+		return err
+	})
+}
+
+func (e *Engine) GC(ctx context.Context, dryRun bool, corrID, actor string) (*checkpoint.GCReport, error) {
+	var rep *checkpoint.GCReport
+	err := e.WithWriteLock(func() error {
+		var gerr error
+		rep, gerr = e.Checkpoints.GC(ctx, dryRun, corrID, actor)
+		return gerr
+	})
+	return rep, err
+}
+
+func (e *Engine) Prune(ctx context.Context, dryRun bool, corrID, actor string) (*checkpoint.PruneReport, error) {
+	var rep *checkpoint.PruneReport
+	err := e.WithWriteLock(func() error {
+		var perr error
+		rep, perr = e.Checkpoints.Prune(ctx, dryRun, corrID, actor)
+		return perr
+	})
+	return rep, err
+}
+
+func (e *Engine) DeleteCheckpoint(ctx context.Context, id, corrID, actor string) error {
+	return e.WithWriteLock(func() error { return e.Checkpoints.Delete(ctx, id, corrID, actor) })
+}
+
+func (e *Engine) Doctor(ctx context.Context, heal bool, corrID, actor string) (*recovery.DoctorReport, error) {
+	var rep *recovery.DoctorReport
+	err := e.WithWriteLock(func() error {
+		var derr error
+		rep, derr = e.Recovery.Doctor(ctx, heal, corrID, actor)
+		return derr
+	})
+	return rep, err
 }
 
 func (e *Engine) ExecuteRecovery(ctx context.Context, opts recovery.ExecuteOptions) (*recovery.ExecuteReport, error) {

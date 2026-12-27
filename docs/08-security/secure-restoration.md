@@ -6,14 +6,14 @@ Restoring data from a backup or checkpoint is one of the highest-risk operations
 
 ### 1. Strict Canonical Path Confinement
 
-Every relative path inside a checkpoint manifest is normalized and checked against the target registered resource root:
+Every relative path inside a checkpoint manifest is checked against the root under which the resource is **registered now**. Paths stored in the manifest are not used as targets:
 - Rejects `..` parent traversal segments (e.g., `../../etc/passwd`).
-- Rejects null bytes and invalid Windows reserved device names / drive-letter escapes.
+- Rejects null bytes and, on Windows, colons, trailing dots or spaces and reserved device names.
 - Verifies resolved destination path remains strictly beneath the registered resource root prefix.
 
 ### 2. Symlink Escape Rejection
 
-Symlinks pointing outside the registered resource root are never followed during writing and never allowed to redirect restored file payloads outside target boundaries.
+Every directory between the root and the target is checked right before writing. Under `symlink_policy: deny` a symlink or Windows junction there is refused; under `preserve` one that leads outside the root is. The same applies to deletions and to a rollback.
 
 ### 3. Zero Execution of Restored Artifacts
 

@@ -2,16 +2,17 @@
 
 Transparency about constraints is mandatory for mission-critical recovery software. Operators should evaluate every limitation below before deploying URE in production.
 
-## 1. Filesystem & Cross-Device Swap Semantics
+## 1. Filesystem Semantics
 
-- **Same-Filesystem Atomic Rename**: Two-phase swap from `<storage>/staging/<op_id>/` into a target path is atomic only when staging and target reside on the **same filesystem mount** (and subject to OS semantics—POSIX `rename(2)` vs. Windows `MoveFileExW` / antivirus file-locking behavior).
-- **Cross-Device Moves**: If `<storage>` sits on a different disk/mount than the protected resource (e.g., `/var/lib/ure` vs. `/srv/app`), the kernel returns `EXDEV`. URE falls back to journaled copy-verify-replace, which increases I/O latency and relies on WAIJ replay (`ure doctor --heal`) if interrupted mid-copy.
+- **Atomic Per File, Not Per Tree**: Every restored file is copied next to its target and renamed there, so one file is never half written, whichever mount `<storage>` is on. A recovery of many files is a sequence of such renames: a reader can briefly see old and new files together. The journal makes the whole sequence recoverable (`ure doctor --heal`), not instantaneous.
+- **Not Captured**: Empty directories, directory modes, Windows ACLs, extended attributes and hard links. Owner and group are kept on Unix as far as the process has the right to set them.
+- **Unchanged-File Shortcut**: With `--parent`, a file with the same size and modification time counts as unchanged and is not read again. A tool that changes contents but restores the timestamp defeats this; create a checkpoint without `--parent` if that matters.
 - **Open File Handles on Windows**: On Windows, processes holding open exclusive handles to a file or SQLite database can block replacement during swap, causing recovery to abort or require process quiescing prior to swap.
 
 ## 2. Database Adapter Scope (`v0.1.0`)
 
 - **SQLite**: Supports safe online snapshot capture and `PRAGMA integrity_check` verification/rehearsal. Very large write-heavy SQLite databases still experience snapshot I/O load during copy.
-- **PostgreSQL**: Designed for repeatable logical snapshots and schema verification via `pgx/v5` / configured PostgreSQL tooling. It is **not** a physical WAL PITR replacement for multi-terabyte OLTP clusters. Always validate live PostgreSQL restore paths in staging with realistic data sizes before relying on them in production.
+- **PostgreSQL**: Snapshots hold rows and sequence values, **not** the schema (see [PostgreSQL Integration](../06-integrations/postgresql.md)). It is **not** a physical WAL PITR replacement for multi-terabyte OLTP clusters. Validate restores in staging with realistic data sizes.
 - **External Replicas & Caches**: Restoring a primary database does not automatically reset downstream Redis caches, search indexes, or Kafka consumer offsets unless explicitly coordinated via Saga compensations or health checks.
 
 ## 3. Security & Privilege Boundaries
@@ -23,7 +24,7 @@ Transparency about constraints is mandatory for mission-critical recovery softwa
 
 ## 4. Concurrency & Locking Model
 
-- Mutating operations acquire an exclusive atomic lockfile (`<storage>/workspace.lock` storing PID and timestamp). Concurrent writers fail immediately with exit code `7` (`ERR_LOCKED`) rather than risking interleaved metadata or CAS garbage-collection races.
+- Mutating operations hold an exclusive operating-system lock on `<storage>/workspace.lock`. Concurrent writers fail immediately with exit code `7` (`ERR_LOCKED`) rather than risking interleaved metadata or CAS garbage-collection races.
 - In `v0.1.0`, SQLite WAL metadata storage targets single-host or single-writer deployments; multi-host concurrent write fleets require PostgreSQL metadata backend evolution (see [`ROADMAP.md`](../../ROADMAP.md)).
 
 ## 5. Ransomware Entropy Tripwire False Positives & Negatives
@@ -41,7 +42,7 @@ In distributed Sagas (`ure tx begin` / `tx compensate` / `tx abort`), a failing 
 
 ## 8. Benchmark Transparency
 
-Performance depends heavily on CPU SHA-256/BLAKE2b/AES-NI hardware acceleration, Zstd level, SSD/NVMe fsync latency, OS file-system semantics, and file compressibility. URE documentation intentionally refrains from publishing synthetic or unverified throughput numbers. Measure on your exact target hardware using:
+Performance depends heavily on CPU SHA-256/BLAKE2b/AES-NI hardware acceleration, Zstd level, SSD/NVMe fsync latency, OS file-system semantics, and file compressibility. The numbers in the [README](../../README.md#reproducible-benchmarks) come from one run on one laptop. Measure on your exact target hardware using:
 
 ```bash
 go test -bench=. -benchmem ./...

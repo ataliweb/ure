@@ -21,11 +21,11 @@ sequenceDiagram
     Host->>MCP: "ure_checkpoint_create (görev öncesi)"
     MCP->>Engine: "Kontrol noktası oluştur"
     Engine->>WS: "FastCDC anlık görüntü al"
-    Engine-->>Host: "cp_id döndür"
+    Engine-->>Host: "checkpoint_id döndür"
 
     Host->>Guard: "Ajan görevini korumalı çalıştır"
     Guard->>WS: "Komutu yürüt"
-    Guard->>Engine: "diff(cp_id, working) + entropi ΔH analizi"
+    Guard->>Engine: "diff(checkpoint_id, working) + entropi ΔH analizi"
     alt "İhlal: deny-glob, max-deleted veya ΔH aşımı"
         Engine->>WS: "2-aşamalı WAIJ otomatik geri alma"
         Guard-->>Host: "Çıkış kodu 5 + ihlal raporu"
@@ -59,7 +59,7 @@ URE v1 sözleşmesine göre `ure mcp serve` tam olarak aşağıdaki 11 aracı su
 | `ure_audit_verify` | Hash-zincirli denetim defterinin bütünlüğünü doğrular | Salt okunur |
 
 > [!IMPORTANT]
-> `ure_recovery_execute` aracı çalışma alanı politikasını (`require_approval`, `max_recoveries_per_hour`, `require_signed`) **atlayamaz**. Politika onay gerektiriyorsa ajan doğrudan kurtarma uygulayamaz ve insan müdahalesi gerekir.
+> `ure_recovery_execute` aracı çalışma alanı politikasını (`require_approval`, `max_recoveries_per_hour`, `require_signed`) **atlayamaz**. `approve` ve `skip_safety` parametreleri, sunucuyu `ure mcp serve --allow-approve` ile siz başlatmadıkça reddedilir; politika onay gerektiriyorsa insan müdahalesi gerekir. Aynı şekilde `immutable_globs` ile eşleşen dosyaları değiştiren kurtarmalar ve var olan bir kaynağı `ure_resource_add` ile başka yola yönlendirme de reddedilir.
 
 ---
 
@@ -161,11 +161,15 @@ H(X) = - Σ p(x) * log2(p(x))     (x ∈ [0..255] bayt değerleri)
 ### Patlama Yarıçapı Raporunun Bileşenleri
 
 `ure agent guard --json` çalıştırıldığında şu karar göstergeleri üretilir:
-- `added_files`, `modified_files`, `deleted_files` sayıları ve yolları
-- `denied_paths_touched`: `--deny-glob` veya politikadaki `immutable_globs` ile çakışan yollar
-- `max_entropy_delta`: Gözlenen en yüksek entropi artışı
-- `policy_violated`: İhlal bayrağı (`true` / `false`)
-- `reverted`: Otomatik geri alma uygulanıp uygulanmadığı
+- `diff`: eklenen, değişen ve silinen yollar ile entropi değişimi
+- `violations`: ihlal açıklamaları (boşsa ihlal yok)
+- `reverted`: otomatik geri alma uygulanıp uygulanmadığı
+- `baseline_checkpoint_id`: görev öncesi alınan taban checkpoint
+- `command_exit_code`: sarılan komutun çıkış kodu; ihlal yoksa `ure` da bu kodla çıkar
+
+Geri alma, ajan kayıtlı dizinin tamamını silse veya görev Ctrl+C ile kesilse de çalışır. Tüm `URE_*` değişkenleri sarılan komutun ortamından çıkarılır. Komutun arkada bıraktığı süreçler denetimden önce sonlandırılır (Unix'te etkileşimli terminal hariç).
+
+`--exclude` ile dışlanan dosyalar checkpoint'te yoktur. Böyle bir dosya yasaklı desenle eşleşip değişirse ihlal olarak bildirilir ama **geri alınamaz**. Korumak istediğiniz dosyayı dışlamayın.
 
 ---
 

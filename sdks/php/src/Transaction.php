@@ -29,7 +29,7 @@ final class Transaction
         $this->txId = $id;
         $this->label = (string) ($record['label'] ?? '');
         $this->checkpointId = (string) ($record['checkpoint_id'] ?? $record['baseline_checkpoint_id'] ?? '');
-        $this->status = (string) ($record['status'] ?? $record['state'] ?? 'OPEN');
+        $this->status = (string) ($record['status'] ?? $record['state'] ?? 'active');
     }
 
     /**
@@ -64,7 +64,7 @@ final class Transaction
     {
         $res = $this->engine->commitTransaction($this->txId);
         $this->record = $res;
-        $this->status = (string) ($res['status'] ?? 'COMMITTED');
+        $this->status = (string) ($res['status'] ?? 'committed');
         $this->closed = true;
         return $res;
     }
@@ -78,7 +78,8 @@ final class Transaction
     {
         $res = $this->engine->abortTransaction($this->txId, $approve);
         $this->record = $res;
-        $this->status = (string) ($res['status'] ?? 'ABORTED');
+        // The engine answers with ['transaction' => ..., 'compensations' => ..., 'recovery' => ...].
+        $this->status = (string) ($res['transaction']['status'] ?? $res['status'] ?? 'aborted');
         $this->closed = true;
         return $res;
     }

@@ -23,7 +23,9 @@ ure resource add \
 To prevent **Zip-Slip / path-traversal attacks** during restoration:
 - Every manifest path must resolve strictly beneath the registered resource root (`filepath.Clean` + relative prefix check).
 - `..` parent traversal segments, null bytes, and cross-root absolute paths fail closed with exit code `4` (`ERR_INTEGRITY`) or `5` (`ERR_POLICY`).
-- Symlinks pointing outside the registered root are rejected rather than followed or recreated as escape vectors.
+- Under `symlink_policy: deny` (default), every component below the root is checked: a symlink or Windows junction is refused, not followed. The root itself may be a link; its real path is stored when you register it.
+- On Windows, names with a colon, a trailing dot or space, and reserved device names (`CON`, `NUL`, …) are refused. On Unix a backslash is an ordinary character.
+- `<storage>` is always skipped, and a resource inside it cannot be registered.
 
 ## Metadata Preservation
 
@@ -32,16 +34,16 @@ URE records and restores:
 - File byte length
 - Permission mode bits (applied best-effort according to OS semantics; Windows ACLs are governed by parent directory inheritance)
 - Modification timestamp (`mtime`)
+- Owner and group on Unix, taken over from the replaced file when the process may set them
 - Shannon entropy (`H`, in bits/byte `0.0..8.0`) used for diffing and ransomware spike checks
+
+Not recorded: empty directories, directory modes, ACLs, extended attributes, hard links.
 
 Restored files are **never** executed automatically, regardless of executable mode bits.
 
-## Same-Filesystem vs. Cross-Device Swaps
+## How a File Is Replaced
 
-| Topology | Phase 2 Swap Strategy | Performance & Crash Profile |
-| --- | --- | --- |
-| `<storage>` on same mount as target | Atomic OS rename from `<storage>/staging/<op_id>/` | Fastest; single metadata op per file; atomic visibility |
-| `<storage>` on different mount (`EXDEV`) | Journaled copy -> verify -> replace | Higher write amplification; safe via WAIJ + `ure doctor --heal` |
+The restored file is copied from `<storage>/staging/<op_id>/` to a temporary name **next to its target**, synced and renamed over it. That rename is atomic on every mount, so `<storage>` may be on another disk; the target disk needs room for the copies.
 
 ## Platform Nuances
 

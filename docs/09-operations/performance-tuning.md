@@ -24,11 +24,11 @@ Always record these host details alongside any measured throughput (MB/s), dedup
 | `--cipher` | `none` (if disk already encrypted via LUKS/FileVault/BitLocker) or `aes-256-gcm` (AES-NI) | `xchacha20-poly1305` (fast software + 192-bit nonce) | Never disable encryption if chunks replicate to untrusted object stores |
 | `--compression` | `none` (already-compressed media/archives) | `zstd` (default; great ratio on text/JSON/SQL) | URE skips storing compressed output when incompressible |
 | `--exclude` | Exclude `node_modules/**`, `.git/**`, build caches, temp files | Same | Largest real-world speedup for checkpointing & diffing |
-| Storage mount | Same filesystem as target resources | Same mount + async S3 sync | Eliminates cross-device `EXDEV` copies during swap |
+| Storage mount | Fast local disk | Any mount + async S3 sync | Files are always copied next to their target, so the same mount brings no shortcut |
 
 ## Tuning Checklist for High-Throughput Workloads
 
-1. **Eliminate Unnecessary Excludes**: Scanning 100,000 tiny `node_modules` files dominates directory-walk latency far more than FastCDC hashing. Add targeted `--exclude` globs.
+1. **Exclude What You Do Not Need**: Scanning 100,000 tiny `node_modules` files dominates directory-walk latency far more than FastCDC hashing. Add targeted `--exclude` globs.
 2. **Keep `<storage>` on Fast Local NVMe**: SQLite WAL commits and `fsync` per chunk/journal benefit directly from low NVMe write latency.
 3. **Prefer `ure serve` Over Repeated CLI Spawns**: When invoking frequent checkpoints/status checks from Python, Node.js, or PHP, HTTP REST v1 transport eliminates subprocess startup overhead.
 4. **Separate Hot Workspaces**: Rather than registering unrelated terabyte archives alongside small critical config trees in one workspace, group resources by coupled recovery domain (same RTO/RPO and retention tier).

@@ -1,6 +1,6 @@
 # PostgreSQL Integration
 
-URE supports registering PostgreSQL databases via `--kind postgres` and `--dsn <dsn>` for point-in-time logical snapshot capture, checkpoint verification, and schema-coupled migration recovery.
+URE supports registering PostgreSQL databases via `--kind postgres` and `--dsn <dsn>` to capture and restore the **rows** of its tables. The schema is not part of a snapshot.
 
 ## Registering a PostgreSQL Resource
 
@@ -18,9 +18,19 @@ ure resource add \
 ## Honest Scope & Production Readiness (`v0.1.0`)
 
 As noted in [`ROADMAP.md`](../../ROADMAP.md) and [`docs/01-overview/limitations.md`](../01-overview/limitations.md):
-- PostgreSQL support in `v0.1.0` targets **repeatable logical snapshot workflows** (schema + table state at migration boundaries), **not** continuous physical WAL archiving / PITR for multi-terabyte OLTP clusters.
+- PostgreSQL support in `v0.1.0` targets **repeatable logical snapshot workflows** (table contents at migration boundaries), **not** continuous physical WAL archiving / PITR for multi-terabyte OLTP clusters.
 - Always test live backup, rehearsal, and restore against a **staging clone** of your exact PostgreSQL major version (14–17) before relying on it for production migrations.
 - For very large production clusters, combine URE's application/config/Saga checkpoints with specialized physical backup tools (`pgBackRest`, `Barman`, or cloud RDS/AlloyDB PITR).
+
+## What a Snapshot Contains
+
+- The rows of all tables (partitions included) and sequence values, in one consistent snapshot. Rows are stored as text, so every type round-trips.
+- **No DDL.** The tables must still exist with compatible columns. After a migration that dropped or changed a table, run your down-migration first, then recover.
+- A restore runs in **one transaction**: foreign keys are dropped and added again, triggers do not fire, and an error leaves the database as it was. If a later step of the recovery fails, the previous database state is restored as well.
+- URE's own metadata tables are left out when metadata and resource share a database.
+- Not included: table definitions, indexes, constraints, roles, grants, extensions, functions, views. Keep those in your migrations.
+- `pg_dump` and `psql` are not needed.
+- Format `ure-pg-logical-v2`. Snapshots written by earlier development builds (`v1`) could lose data and are refused; take a new checkpoint.
 
 ## Recommended Migration Pattern
 
@@ -32,11 +42,11 @@ ure checkpoint create --label "pre-migration-042" --tag db=main-postgres --worm-
 ure checkpoint verify <checkpoint_id>
 
 # 3. Run migration inside a Saga transaction with post-check health probes
-ure tx begin --label "migration-042" --idempotency-key "pg-mig-042"
+ure tx begin --label "migration-042" --idempotency-key "pg-mig-042-$(date +%s)"
 # ... execute migration ...
 # On success:
 ure tx commit <tx_id>
-# On failure:
+# On failure: undo the schema change first, then restore the rows
 ure tx abort <tx_id> --approve
 ```
 

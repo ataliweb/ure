@@ -9,7 +9,7 @@ Universal Recovery Engine (URE) ships four polyglot SDKs implementing one unifie
 | **Python** | `sdks/python/` | Python `3.10+` | `RecoveryEngine`, `AsyncRecoveryEngine` | None (stdlib only) |
 | **TypeScript / Node.js** | `sdks/typescript/` | Node.js `20+` | `RecoveryEngine`, `TransactionScope` | None at runtime (Node `fetch` / `child_process`) |
 | **PHP** | `sdks/php/` | PHP `8.1+` | `Ure\RecoveryEngine` (PSR-4) | None (stdlib JSON + proc/stream) |
-| **Go** | `pkg/uresdk/` | Go `1.24+` | Native embedded / HTTP client | Same module (`github.com/universal-recovery-engine/ure`) |
+| **Go** | `pkg/uresdk/` | Go `1.26+` | Native embedded / HTTP client | Same module (`github.com/universal-recovery-engine/ure`) |
 
 ## Dual-Mode Transport Architecture
 
@@ -25,7 +25,7 @@ flowchart LR
 
     APP --> SDK
     SDK -->|"Local binary path"| IPC --> CORE
-    SDK -->|"base_url + token"| HTTP --> CORE
+    SDK -->|"endpoint + token"| HTTP --> CORE
 ```
 
 | Criterion | CLI-IPC Mode | HTTP REST v1 Mode |
@@ -58,6 +58,54 @@ All SDKs expose equivalent semantics (adapted to language naming idioms: `snake_
 | Verify audit | `verify_audit()` | `verifyAudit()` | `verifyAudit()` | `ure audit verify` / `GET /v1/audit/verify` |
 | Health check | `health_check()` | `healthCheck()` | `healthCheck()` | `ure status` / `GET /v1/healthz` |
 | Release handles | `close()` / context manager | `close()` | `close()` | Client cleanup |
+
+## Worth Knowing
+
+- **Idempotency keys**: Use a new one for each attempt. The key of a finished transaction is refused.
+- **`prune()` deletes** unless you ask for a dry run.
+- **`doctor()`** returns the report even when the workspace is unhealthy; look at `healthy`.
+- **Setting the policy**: Fields left out or null stay as they are; an empty list clears `immutable_globs`.
+- **Timeouts**: No SDK stops a call on its own, except PHP over HTTP after 3600 seconds.
+
+## Go SDK
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/universal-recovery-engine/ure/pkg/uresdk"
+)
+
+func main() {
+	ctx := context.Background()
+	client, err := uresdk.InitLocal(ctx, uresdk.InitOptions{StorageDir: "./.ure"}) // OpenLocal for an existing one
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	if _, err := client.RegisterResource(ctx, uresdk.Resource{ID: "app-config", Kind: "directory", Path: "./config"}); err != nil {
+		log.Fatal(err)
+	}
+	chk, err := client.CreateCheckpoint(ctx, uresdk.CheckpointRequest{Label: "before-upgrade"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	rep, err := client.Rehearse(ctx, uresdk.RehearseRequest{CheckpointID: chk.ID})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(chk.ID, rep.Passed, rep.MeasuredRTOMS)
+}
+```
+
+For a remote daemon use `uresdk.NewHTTPClient("http://127.0.0.1:8420", token)`. Failures are `*uresdk.Error` values (use `errors.As`) in both modes. Calls have no built-in timeout: pass a context with a deadline if you need one.
+
+The Go client also has `DeleteCheckpoint`, `PruneCheckpoints`, `GC`, `Doctor`, `History`, `GetPolicy`, `SetPolicy`, `ListAudit` and the transaction methods `BeginTransaction`, `AddCompensation`, `CommitTransaction`, `AbortTransaction` and `ListTransactions`.
 
 ## Language Guides
 

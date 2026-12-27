@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
@@ -25,13 +26,22 @@ export interface Transport {
   close(): Promise<void>;
 }
 
-async function isReadableFile(filePath: string): Promise<boolean> {
+async function isFile(filePath: string): Promise<boolean> {
   try {
-    await access(filePath, fsConstants.R_OK);
-    return true;
+    return (await stat(filePath)).isFile();
   } catch {
     return false;
   }
+}
+
+async function findBinary(name: string): Promise<string | undefined> {
+  // Windows callers often leave out the extension.
+  const names = process.platform === "win32" && !path.extname(name) ? [`${name}.exe`, name] : [name];
+  for (const candidate of names) {
+    // A bare "ure" would be looked up on PATH instead of being taken from this directory.
+    if (await isFile(candidate)) return path.resolve(candidate);
+  }
+  return findInPath(names);
 }
 
 async function findInPath(executableNames: string[]): Promise<string | undefined> {
@@ -41,7 +51,7 @@ async function findInPath(executableNames: string[]): Promise<string | undefined
     if (!dir) continue;
     for (const name of executableNames) {
       const candidate = path.join(dir, name);
-      if (await isReadableFile(candidate)) {
+      if (await isFile(candidate)) {
         return candidate;
       }
     }
@@ -51,16 +61,14 @@ async function findInPath(executableNames: string[]): Promise<string | undefined
 
 export async function resolveBinaryPath(binaryPath?: string): Promise<string> {
   if (binaryPath) {
-    if (await isReadableFile(binaryPath)) return binaryPath;
-    const found = await findInPath([binaryPath]);
+    const found = await findBinary(binaryPath);
     if (found) return found;
     throw new UreValidationError(`Configured URE binary not found: ${binaryPath}`);
   }
 
   const envBin = process.env["URE_BINARY"];
   if (envBin) {
-    if (await isReadableFile(envBin)) return envBin;
-    const found = await findInPath([envBin]);
+    const found = await findBinary(envBin);
     if (found) return found;
     throw new UreValidationError(`URE_BINARY does not exist: ${envBin}`);
   }
@@ -68,7 +76,7 @@ export async function resolveBinaryPath(binaryPath?: string): Promise<string> {
   const cwd = process.cwd();
   for (const rel of [path.join("bin", "ure.exe"), path.join("bin", "ure")]) {
     const candidate = path.join(cwd, rel);
-    if (await isReadableFile(candidate)) return candidate;
+    if (await isFile(candidate)) return candidate;
   }
 
   const fromPath = await findInPath(["ure.exe", "ure"]);
@@ -121,7 +129,7 @@ export class CliTransport implements Transport {
   constructor(options: CliTransportOptions) {
     this.storage = options.storage;
     this.binaryPath = options.binaryPath;
-    this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.timeoutMs = options.timeoutMs ?? 0; // killing the engine mid-operation is worse than waiting
   }
 
   async getBinary(): Promise<string> {
@@ -139,7 +147,7 @@ export class CliTransport implements Transport {
       const { stdout } = await execFileAsync(binary, fullArgs, {
         encoding: "utf-8",
         timeout: this.timeoutMs,
-        maxBuffer: 32 * 1024 * 1024,
+        maxBuffer: Infinity, // exceeding it would kill the engine
         windowsHide: true,
       });
       return parseJsonMaybe(stdout);
@@ -173,14 +181,15 @@ export class CliTransport implements Transport {
               const obj = inner as Record<string, unknown>;
               if (typeof obj["message"] === "string") message = obj["message"];
               if (obj["code"] !== undefined) code = String(obj["code"]);
-              details = obj["details"];
+              details = obj["details"] ?? parsed;
             } else if (typeof inner === "string") {
               message = inner;
               if (parsed["code"] !== undefined) code = String(parsed["code"]);
               details = parsed["details"];
-            } else if (typeof parsed["message"] === "string") {
-              message = parsed["message"];
+            } else {
+              message = String(parsed["message"] || parsed["failure_desc"] || message);
               if (parsed["code"] !== undefined) code = String(parsed["code"]);
+              details = parsed;
             }
             break;
           } catch {
@@ -209,6 +218,31 @@ export interface HttpTransportOptions {
   timeoutMs?: number;
 }
 
+// fetch() gives up when no response header arrives within five minutes, and the server then cancels
+// the recovery it is running. node:http waits as long as we tell it to.
+function sendHttp(
+  url: URL,
+  method: string,
+  headers: Record<string, string>,
+  body: string | undefined,
+  timeoutMs: number,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const request = url.protocol === "https:" ? https.request : http.request;
+    const signal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+    const req = request(url, { method, headers, signal, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () =>
+        resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf-8") }),
+      );
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
 export class HttpTransport implements Transport {
   readonly mode = "http" as const;
   readonly endpoint: string;
@@ -231,7 +265,7 @@ export class HttpTransport implements Transport {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
     this.storage = options.storage;
     this.explicitToken = options.apiToken;
-    this.timeoutMs = options.timeoutMs ?? 60_000;
+    this.timeoutMs = options.timeoutMs ?? 0; // as for the CLI: no limit unless the caller sets one
   }
 
   async requestCli(args: string[]): Promise<unknown> {
@@ -266,32 +300,34 @@ export class HttpTransport implements Transport {
       headers["Content-Type"] = "application/json";
     }
 
-    let response: Response;
+    let status: number;
+    let rawText: string;
     try {
-      response = await fetch(url, {
-        method: method.toUpperCase(),
-        headers,
-        body: bodyStr,
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
+      const res = await sendHttp(url, method.toUpperCase(), headers, bodyStr, this.timeoutMs);
+      status = res.status;
+      rawText = res.text;
     } catch (err: unknown) {
-      throw new UreError(`Failed to connect to URE daemon at ${url.toString()}`, { cause: err });
+      const reason =
+        err instanceof Error && err.name === "AbortError"
+          ? `timed out after ${this.timeoutMs}ms`
+          : `failed: ${err instanceof Error ? err.message : String(err)}`;
+      throw new UreError(`URE request ${method} ${url.toString()} ${reason}`, { cause: err });
     }
 
-    const rawText = await response.text();
+    const ok = status >= 200 && status < 300;
     let parsed: unknown = undefined;
     if (rawText.trim()) {
       try {
         parsed = JSON.parse(rawText);
       } catch {
-        if (response.ok) {
+        if (ok) {
           throw new UreError(`URE daemon returned invalid JSON for ${method} ${route}`);
         }
       }
     }
 
-    if (!response.ok) {
-      throw errorForHttpResponse(response.status, parsed, rawText.trim());
+    if (!ok) {
+      throw errorForHttpResponse(status, parsed, rawText.trim());
     }
 
     return parsed ?? {};

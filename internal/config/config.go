@@ -9,10 +9,10 @@ import (
 	"time"
 
 	uerr "github.com/universal-recovery-engine/ure/internal/errors"
+	"github.com/universal-recovery-engine/ure/internal/version"
 )
 
 const (
-	Version        = "0.1.0"
 	SchemaVersion  = 1
 	DefaultStorage = "./.ure"
 )
@@ -35,6 +35,7 @@ type Config struct {
 	SymlinkPolicy string    `json:"symlink_policy"`
 	PostgresDSN   string    `json:"postgres_dsn,omitempty"`
 	KDFSaltHex    string    `json:"kdf_salt_hex,omitempty"`
+	KeyCheck      string    `json:"key_check,omitempty"`
 	S3            *S3Config `json:"s3,omitempty"`
 	CreatedAt     string    `json:"created_at"`
 }
@@ -117,7 +118,7 @@ func (l Layout) EnsureDirs() error {
 func Default() *Config {
 	return &Config{
 		SchemaVersion: SchemaVersion,
-		Version:       Version,
+		Version:       version.Version,
 		HashAlgo:      "sha256",
 		Cipher:        "none",
 		Compression:   "zstd",
@@ -265,10 +266,12 @@ func Load(layout Layout) (*Config, error) {
 	return &cfg, nil
 }
 
-// FileLock implements an atomic cross-process lockfile at `<storage>/workspace.lock`.
+// FileLock is an exclusive cross-process lock on `<storage>/workspace.lock`. The operating system
+// holds the lock on the open file, so it disappears with its owner: a crash or power loss can never
+// leave a stale lock behind. The file itself stays in place; its content names the current holder.
 type FileLock struct {
-	path   string
-	locked bool
+	path string
+	file *os.File
 }
 
 type lockPayload struct {
@@ -283,41 +286,48 @@ func AcquireLock(layout Layout) (*FileLock, error) {
 
 func AcquireLockWithTimeout(layout Layout, wait time.Duration) (*FileLock, error) {
 	path := layout.LockPath()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, uerr.IO(fmt.Sprintf("acquire lock %s", path), err)
+	}
 	deadline := time.Now().Add(wait)
 	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			host, _ := os.Hostname()
-			payload, _ := json.Marshal(lockPayload{
-				PID:       os.Getpid(),
-				Hostname:  host,
-				CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
-			})
-			_, _ = f.Write(payload)
-			_ = f.Sync()
+		ok, lerr := tryLockFile(f)
+		if lerr != nil {
 			_ = f.Close()
-			return &FileLock{path: path, locked: true}, nil
+			return nil, uerr.IO(fmt.Sprintf("acquire lock %s", path), lerr)
 		}
-		if !os.IsExist(err) {
-			return nil, uerr.IO(fmt.Sprintf("acquire lock %s", path), err)
+		if ok {
+			break
 		}
 		if wait <= 0 || time.Now().After(deadline) {
-			holder := ""
-			if raw, rerr := os.ReadFile(path); rerr == nil {
-				holder = string(raw)
-			}
-			return nil, uerr.Locked(fmt.Sprintf("workspace lock held at %s (%s)", path, holder), err)
+			_ = f.Close()
+			holder, _ := os.ReadFile(path)
+			return nil, uerr.Locked(fmt.Sprintf("workspace lock held at %s (%s)", path, holder), nil)
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	host, _ := os.Hostname()
+	payload, _ := json.Marshal(lockPayload{
+		PID:       os.Getpid(),
+		Hostname:  host,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	// The payload is informational only; the lock is already held.
+	if f.Truncate(0) == nil {
+		_, _ = f.WriteAt(payload, 0)
+	}
+	return &FileLock{path: path, file: f}, nil
 }
 
 func (l *FileLock) Release() error {
-	if l == nil || !l.locked {
+	if l == nil || l.file == nil {
 		return nil
 	}
-	l.locked = false
-	if err := os.Remove(l.path); err != nil && !os.IsNotExist(err) {
+	f := l.file
+	l.file = nil
+	_ = f.Truncate(0)
+	if err := f.Close(); err != nil { // closing releases the OS lock
 		return uerr.IO(fmt.Sprintf("release lock %s", l.path), err)
 	}
 	return nil

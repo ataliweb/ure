@@ -2,20 +2,20 @@
 
 This guide covers building, installing, verifying, and optionally running Universal Recovery Engine (URE) as a `systemd` loopback daemon on Linux (`amd64` and `arm64`).
 
-## 1. Install Go 1.24+ (if building from source)
+## 1. Install Go 1.26+ (if building from source)
 
-Verify if Go 1.24+ is installed:
+Verify if Go 1.26+ is installed:
 
 ```bash
 go version
 ```
 
-If absent or older than `1.24`, install the official archive for your architecture (example for `linux-amd64`):
+If absent or older than `1.26`, install the official archive for your architecture (example for `linux-amd64`):
 
 ```bash
-curl -LO https://go.dev/dl/go1.24.0.linux-amd64.tar.gz
+curl -LO https://go.dev/dl/go1.26.12.linux-amd64.tar.gz
 sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf go1.24.0.linux-amd64.tar.gz
+sudo tar -C /usr/local -xzf go1.26.12.linux-amd64.tar.gz
 export PATH="/usr/local/go/bin:${PATH}"
 go version
 ```
@@ -44,12 +44,28 @@ sudo install -m 0755 bin/ure /usr/local/bin/ure
 ure version
 ```
 
-## 4. Verify Pre-Built Release Artifacts (Optional)
+## 4. Install a Pre-Built Release Instead (Optional)
 
-When installing from GitHub Releases, always verify the SHA-256 checksum before placing the binary on `PATH`:
+`SHA256SUMS.txt` lists the archives, so verify the archive before unpacking it (use `arm64` on ARM):
 
 ```bash
-sha256sum -c checksums.txt --ignore-missing
+VERSION=0.1.0
+NAME=ure_${VERSION}_linux_amd64
+BASE=https://github.com/universal-recovery-engine/ure/releases/download/v${VERSION}
+curl -fLO "$BASE/$NAME.tar.gz" -fLO "$BASE/SHA256SUMS.txt" -fLO "$BASE/SHA256SUMS.txt.sigstore.json"
+
+sha256sum -c SHA256SUMS.txt --ignore-missing   # must print "$NAME.tar.gz: OK"
+tar -xzf "$NAME.tar.gz"
+sudo install -m 0755 "$NAME/ure" /usr/local/bin/ure
+ure version
+```
+
+To check who built the release, also verify the signature of the checksum file with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or newer:
+
+```bash
+cosign verify-blob SHA256SUMS.txt --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/universal-recovery-engine/ure/\.github/workflows/release\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## 5. Run `ure serve` as a Least-Privilege `systemd` Service

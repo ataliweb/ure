@@ -6,7 +6,7 @@ Set up a local engineering environment for developing the Universal Recovery Eng
 
 | Component | Version | Purpose |
 | --- | --- | --- |
-| Go | `1.24+` | Core Zero-CGO binary and Go SDK |
+| Go | `1.26+` | Core Zero-CGO binary and Go SDK |
 | Python | `3.10+` | Python SDK (`sdks/python/`) and E2E verification |
 | Node.js | `20+` | TypeScript / Node.js SDK (`sdks/typescript/`) |
 | PHP | `8.1+` + Composer | PHP SDK (`sdks/php/`) |
@@ -48,7 +48,7 @@ python3 -m unittest discover -s sdks/python/tests -v
 cd sdks/typescript && npm ci && npm run build && npm test && cd ../..
 
 # PHP
-cd sdks/php && composer validate --strict && php -l src/*.php && cd ../..
+cd sdks/php && composer validate --strict && composer install && composer test && cd ../..
 ```
 
 ## Recommended Local Pre-Commit Checks

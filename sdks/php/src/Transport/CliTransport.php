@@ -32,10 +32,7 @@ final class CliTransport implements TransportInterface
         }
 
         if ($this->binaryPath !== null && $this->binaryPath !== '') {
-            if (is_file($this->binaryPath)) {
-                return $this->resolvedBinary = $this->binaryPath;
-            }
-            $found = $this->findInPath([$this->binaryPath]);
+            $found = $this->findBinary($this->binaryPath);
             if ($found !== null) {
                 return $this->resolvedBinary = $found;
             }
@@ -44,10 +41,7 @@ final class CliTransport implements TransportInterface
 
         $envBin = getenv('URE_BINARY');
         if (is_string($envBin) && $envBin !== '') {
-            if (is_file($envBin)) {
-                return $this->resolvedBinary = $envBin;
-            }
-            $found = $this->findInPath([$envBin]);
+            $found = $this->findBinary($envBin);
             if ($found !== null) {
                 return $this->resolvedBinary = $found;
             }
@@ -81,10 +75,16 @@ final class CliTransport implements TransportInterface
         $binary = $this->resolveBinary();
         $cmd = [$binary, '--storage', $this->storage, '--json', ...$args];
 
+        // stderr goes to a file: with two pipes read one after the other, a full stderr pipe would
+        // block the engine while we still wait for the end of stdout.
+        $stderrFile = tmpfile();
+        if ($stderrFile === false) {
+            throw new UreException('Failed to create a temporary file for URE output');
+        }
         $descriptors = [
             0 => ['pipe', 'r'],
             1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
+            2 => $stderrFile,
         ];
 
         $pipes = [];
@@ -96,9 +96,10 @@ final class CliTransport implements TransportInterface
         fclose($pipes[0]);
         $stdout = stream_get_contents($pipes[1]) ?: '';
         fclose($pipes[1]);
-        $stderr = stream_get_contents($pipes[2]) ?: '';
-        fclose($pipes[2]);
         $exitCode = proc_close($process);
+        rewind($stderrFile);
+        $stderr = stream_get_contents($stderrFile) ?: '';
+        fclose($stderrFile);
 
         if ($exitCode !== 0) {
             $message = trim($stderr) !== '' ? trim($stderr) : trim($stdout);
@@ -117,14 +118,15 @@ final class CliTransport implements TransportInterface
                         if (is_array($err)) {
                             $message = isset($err['message']) ? (string) $err['message'] : $message;
                             $errorCode = isset($err['code']) ? (string) $err['code'] : null;
-                            $details = $err['details'] ?? null;
+                            $details = $err['details'] ?? $decoded;
                         } elseif (is_string($err)) {
                             $message = $err;
                             $errorCode = isset($decoded['code']) ? (string) $decoded['code'] : null;
                             $details = $decoded['details'] ?? null;
-                        } elseif (isset($decoded['message'])) {
-                            $message = (string) $decoded['message'];
+                        } else {
+                            $message = (string) ($decoded['message'] ?? $decoded['failure_desc'] ?? $message);
                             $errorCode = isset($decoded['code']) ? (string) $decoded['code'] : null;
+                            $details = $decoded;
                         }
                         break;
                     }
@@ -166,6 +168,21 @@ final class CliTransport implements TransportInterface
 
     public function close(): void
     {
+    }
+
+    private function findBinary(string $name): ?string
+    {
+        // Windows callers often leave out the extension.
+        $names = PHP_OS_FAMILY === 'Windows' && pathinfo($name, PATHINFO_EXTENSION) === ''
+            ? ["{$name}.exe", $name]
+            : [$name];
+        foreach ($names as $candidate) {
+            if (is_file($candidate)) {
+                // A bare "ure" would be looked up on PATH instead of being taken from this directory.
+                return realpath($candidate) ?: $candidate;
+            }
+        }
+        return $this->findInPath($names);
     }
 
     /**

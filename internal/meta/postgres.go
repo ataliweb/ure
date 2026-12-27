@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	uerr "github.com/universal-recovery-engine/ure/internal/errors"
@@ -366,7 +367,8 @@ func (s *PostgresStore) ListOperations(ctx context.Context, limit int) ([]Operat
 
 func (s *PostgresStore) CountRecoveriesSince(ctx context.Context, sinceRFC3339 string) (int, error) {
 	var cnt int
-	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM ure_operations WHERE kind='recovery' AND started_at >= $1`, sinceRFC3339).Scan(&cnt); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM ure_operations WHERE kind='recovery' AND started_at >= $1
+		AND state NOT IN ('INIT', 'VALIDATING_POLICY') AND error NOT LIKE '`+PolicyRefusedPrefix+`%'`, sinceRFC3339).Scan(&cnt); err != nil {
 		return 0, uerr.IO("postgres count recoveries", err)
 	}
 	return cnt, nil
@@ -377,6 +379,10 @@ func (s *PostgresStore) CreateTransaction(ctx context.Context, tx TransactionRec
 		INSERT INTO ure_transactions (id, label, idempotency_key, baseline_checkpoint_id, status, error, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 		tx.ID, tx.Label, tx.IdempotencyKey, tx.BaselineCheckpointID, tx.Status, tx.Error, tx.CreatedAt, tx.UpdatedAt)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
+		return uerr.InvalidInput("duplicate transaction or idempotency key")
+	}
 	if err != nil {
 		return uerr.IO("postgres create transaction", err)
 	}

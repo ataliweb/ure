@@ -41,17 +41,20 @@ Global flags are accepted anywhere in the command arguments (before or after sub
 
 ## Verifying Binary Integrity
 
-Before deploying `ure` in CI/CD or production rescue hosts, validate the published SHA-256 checksum against the release artifact:
+Before deploying `ure` in CI/CD or production rescue hosts, verify the downloaded release archive. `SHA256SUMS.txt` lists the archives (such as `ure_0.1.0_linux_amd64.tar.gz`), not the binaries inside them, so do this before unpacking, in the directory that holds both files:
 
 ```bash
 # Linux
-sha256sum -c checksums.txt --ignore-missing
+sha256sum -c SHA256SUMS.txt --ignore-missing
 
 # macOS
-shasum -a 256 -c checksums.txt --ignore-missing
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 ```
 
 ```powershell
 # Windows PowerShell
-Get-FileHash .\bin\ure.exe -Algorithm SHA256
+(Get-FileHash .\ure_0.1.0_windows_amd64.zip -Algorithm SHA256).Hash
+Select-String -Path .\SHA256SUMS.txt -SimpleMatch "ure_0.1.0_windows_amd64.zip"   # must show the same digest
 ```
+
+The platform guides above contain the complete download, verification and signature steps.

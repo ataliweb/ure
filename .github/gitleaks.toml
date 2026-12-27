@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up token of the mock server in the Python SDK tests"
+regexes = ['''tok_test_secret_1234567890''']

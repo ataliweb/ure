@@ -19,10 +19,10 @@ ure policy show --json
 
 | Policy Field | Effect |
 | --- | --- |
-| `--retain-count <n>` | Minimum number of recent checkpoints protected from retention pruning |
-| `--retain-max-age-hours <n>` | Maximum target retention age for policy guidance |
-| `--max-entropy-delta <float>` | Entropy-spike tripwire; anomalous mass-encryption churn halts destructive pruning |
-| `--immutable-glob <glob>` | Protected path globs enforced during recovery/agent policies |
+| `--retain-count <n>` | The newest `n` checkpoints are never pruned; `0` disables pruning |
+| `--retain-max-age-hours <n>` | Checkpoints beyond that count are pruned once older than this; `0` = regardless of age |
+| `--max-entropy-delta <float>` | Entropy-spike tripwire; `ure gc` and `ure checkpoint prune` refuse to run when the live data looks mass-encrypted |
+| `--immutable-glob <glob>` | Recovery needs `--approve` to change a matching file; `agent guard` reports any change. `--clear-immutable-globs` removes them |
 
 ## WORM (Write-Once-Read-Many) Retention Locks
 
@@ -33,12 +33,24 @@ Apply a time-bound immutability lock directly when capturing critical checkpoint
 ure checkpoint create --label "monthly-close" --worm-hours 168 --sign-key ./.ure/keys/ed25519.key
 ```
 
-While `now < worm_until`:
+While `now < worm_retain_until`:
 - `ure checkpoint delete <id> --yes` **fails closed with exit code `5` (`ERR_WORM_LOCKED`)**.
 - HTTP `DELETE /v1/checkpoints/{id}` returns an error mapped to `ERR_WORM_LOCKED`.
 - Chunks referenced by that locked checkpoint are **guaranteed preserved** during `ure gc`.
 
 > **Honest Boundary**: Local WORM locks protect against bugs, accidental deletions, automated scripts, and unprivileged ransomware. For protection against `root`/`SYSTEM` adversaries who can delete `.ure/` directly, replicate chunks to an S3-compatible bucket with **Object Lock in `COMPLIANCE` mode** ([S3-Compatible Storage](../06-integrations/s3-compatible-storage.md)).
+
+## Applying the Retention Policy
+
+Nothing is deleted automatically. Run this from cron or a CI schedule:
+
+```bash
+ure checkpoint prune --dry-run   # what would go, and what is protected and why
+ure checkpoint prune --yes
+ure gc
+```
+
+Never pruned, whatever the policy says: WORM-locked checkpoints, baselines of open transactions, and checkpoints an unfinished recovery needs. If `max_entropy_delta` is set and the live data looks mass-encrypted, or this cannot be checked, `ure gc` and `ure checkpoint prune` refuse to run. Prune also compares each candidate with the newest checkpoint, so good old checkpoints are not deleted in favour of encrypted new ones. `--worm-hours` accepts 0 to 878400 (100 years).
 
 ## Safe Checkpoint Deletion
 
@@ -61,7 +73,7 @@ GC execution invariants:
 1. Acquires exclusive `<storage>/workspace.lock` (fails with exit code `7` if another writer is active).
 2. **Mark phase**: Scans all surviving checkpoint manifests **and** all incomplete WAIJ journals / pinned `pre_recovery_checkpoint_id` records so active crash-recovery baselines can **never** lose their chunks.
 3. **Sweep phase**: Deletes only unreferenced CAS chunk blobs inside `<storage>/objects/`.
-4. Appends a hash-chained audit ledger record summarizing chunks swept and bytes reclaimed.
+4. Appends a hash-chained audit ledger record with the result.
 
 ## Operational Advice
 

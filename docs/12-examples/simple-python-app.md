@@ -19,6 +19,7 @@ cd py-ure-example
 ```python
 import asyncio
 import json
+import uuid
 from pathlib import Path
 from ure import AsyncRecoveryEngine
 
@@ -38,7 +39,7 @@ def validate_config(cfg_path: Path) -> None:
 
 async def main() -> None:
     cfg_path = Path("./config/settings.json")
-    async with AsyncRecoveryEngine(storage="./.ure", binary="ure") as engine:
+    async with AsyncRecoveryEngine(storage="./.ure") as engine:
         await engine.initialize(hash_algo="sha256", compression="zstd", retain_count=10)
         await engine.register_resource(
             resource_id="py-config",
@@ -50,7 +51,7 @@ async def main() -> None:
         try:
             async with engine.transaction(
                 label="settings-v2-upgrade",
-                idempotency_key="py-cfg-v2",
+                idempotency_key=f"py-cfg-v2-{uuid.uuid4()}",
             ) as tx:
                 marker.write_text("upgrading", encoding="utf-8")
                 await tx.add_compensation(

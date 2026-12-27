@@ -5,7 +5,7 @@ Canonical definitions for terminology used across Universal Recovery Engine (URE
 - **AAD (Associated Data)**: Additional authenticated, non-encrypted context (object ID and object type) bound into AEAD encryption tags so ciphertext swapping between objects fails verification.
 - **AEAD (Authenticated Encryption with Associated Data)**: Cipher construction providing both confidentiality and tamper detection simultaneously (`AES-256-GCM`, `XChaCha20-Poly1305`).
 - **Argon2id**: Memory-hard password-based key derivation function (KDF) used to derive a 256-bit KEK from `URE_PASSPHRASE`.
-- **Audit Ledger (`audit_log`)**: Append-only table in `metadata.db` where each row commits `SHA256(seq || timestamp || action || prev_hash || payload)`, verifiable with `ure audit verify`.
+- **Audit Ledger (`audit`)**: Append-only table in `metadata.db` where each row commits `SHA256(seq || timestamp || action || prev_hash || payload)`, verifiable with `ure audit verify`.
 - **Blast Radius**: Quantitative scope of change caused by a deployment, recovery, or autonomous AI agent run (added/modified/deleted files, matched deny/immutable globs, entropy delta).
 - **CAS (Content-Addressed Storage)**: Immutable object storage under `<storage>/objects/<algo>/<2hex>/<2hex>/<digest>` indexed by cryptographic digest.
 - **Checkpoint**: Immutable, point-in-time sealed snapshot capturing registered resources as a canonical Merkle manifest and deduplicated CAS chunks.

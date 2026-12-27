@@ -31,17 +31,17 @@ Build flags explained:
 | macOS | `arm64` | `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o dist/ure-darwin-arm64 ./cmd/ure` |
 | macOS | `amd64` | `CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o dist/ure-darwin-amd64 ./cmd/ure` |
 
-## Release Checksums
+`make build` builds for the current platform and also stamps the version, commit and build date.
 
-```bash
-sha256sum dist/ure-* > dist/checksums.txt
-```
+## Releases
+
+Pushing a tag such as `v0.1.0` starts `.github/workflows/release.yml`. It tests the tagged commit, builds all six targets, packs them as `ure_<version>_<os>_<arch>.tar.gz` (`.zip` for Windows), writes `SHA256SUMS.txt` over these archives, signs that file with Sigstore, and publishes everything as a GitHub Release. To publish an existing tag again, start the workflow by hand and enter the tag.
 
 ## SDK Builds
 
 - **Python**: Pure source distribution (`sdks/python/`); no native compilation step.
 - **TypeScript / Node.js**: `cd sdks/typescript && npm ci && npm run build`.
-- **PHP**: Pure PSR-4 package (`sdks/php/`); validate with `composer validate --strict`.
+- **PHP**: Pure PSR-4 package (`sdks/php/`); validate with `composer validate --strict`, test with `composer install && composer test`.
 
 ## Container Build
 

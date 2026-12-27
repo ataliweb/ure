@@ -12,9 +12,9 @@ Bundling checkpoint metadata, audit trails, and raw multi-gigabyte chunk blobs i
 
 Strictly separate **mutable transactional metadata** from **immutable Content-Addressed Storage (CAS) objects**:
 
-- **Metadata Store (`<storage>/metadata.db`, SQLite WAL via `modernc.org/sqlite`)**: Stores `resources`, `checkpoints` index rows, `history`, `transactions`, `compensations`, `policy`, and the hash-chained `audit_log`.
+- **Metadata Store (`<storage>/metadata.db`, SQLite WAL via `modernc.org/sqlite`)**: Stores `resources`, `checkpoints` index rows, `history`, `transactions`, `compensations`, `policy`, and the hash-chained `audit`.
 - **Immutable Object Store (`<storage>/objects/<algo>/<2hex>/<2hex>/<digest>`)**: Stores deduplicated, optionally compressed and AEAD-encrypted chunk blobs, sharded across `256 x 256 = 65,536` leaf buckets.
-- **Immutable Manifests (`<storage>/manifests/<checkpoint_id>.json` + `.sig`)**: Canonical self-contained Merkle snapshots decoupled from `metadata.db` so disaster recovery can verify and restore directly from replicated `manifests/` + `objects/`.
+- **Immutable Manifests (`<storage>/manifests/<checkpoint_id>.json` + `.sig`)**: Canonical self-contained Merkle snapshots that hold everything needed to rebuild the files. The index in `metadata.db` is still required to use them: `v0.1.0` has no command that rebuilds it from manifests, so back it up too.
 
 ## Alternatives Considered
 

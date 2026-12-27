@@ -48,14 +48,14 @@ That is why **Isolated Recovery Rehearsal** (`ure recovery rehearsal <id>`) is a
 
 URE refuses to market impossible ACID guarantees across heterogeneous systems:
 
-- **Same-filesystem local files**: Atomic rename semantics within OS boundaries after staged verification.
-- **Cross-device mounts**: Journaled copy-and-verify with deterministic rollback via WAIJ.
+- **Local files**: Each file is replaced by an atomic rename next to its target after staged verification, whichever mount `<storage>` is on.
+- **Many files**: Not one atomic step, but a journaled sequence that `ure doctor --heal` can undo.
 - **Databases (SQLite / PostgreSQL)**: Point-in-time consistent snapshots, **not** retroactive erasure of replicated writes.
 - **External APIs (payments, emails, webhooks)**: Governed strictly by **Distributed Sagas & Idempotent Compensations**, never disguised as disk rollbacks.
 
 ## 6. Zero-CGO Portability & Self-Contained Deployment
 
-A recovery engine fails its mission if it cannot be compiled or deployed quickly onto a bare rescue container, air-gapped Linux server, Windows workstation, or macOS laptop. Using Go 1.24+ with `CGO_ENABLED=0` and pure-Go SQLite (`modernc.org/sqlite`), Zstandard (`klauspost/compress/zstd`), and PostgreSQL wire drivers (`pgx/v5`) eliminates C compiler dependencies while preserving a clean, language-independent v1 protocol (see [`ADR-001`](../13-design/architecture-decisions/ADR-001-zero-cgo-go-systems-core.md)).
+A recovery engine fails its mission if it cannot be compiled or deployed quickly onto a bare rescue container, air-gapped Linux server, Windows workstation, or macOS laptop. Using Go 1.26+ with `CGO_ENABLED=0` and pure-Go SQLite (`modernc.org/sqlite`), Zstandard (`klauspost/compress/zstd`), and PostgreSQL wire drivers (`pgx/v5`) eliminates C compiler dependencies while preserving a clean, language-independent v1 protocol (see [`ADR-001`](../13-design/architecture-decisions/ADR-001-zero-cgo-go-systems-core.md)).
 
 ## 7. Deterministic Safety for Autonomous AI Agents
 

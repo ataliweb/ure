@@ -129,6 +129,7 @@ func (s *S3Store) PutChunk(ctx context.Context, digest string, plaintext []byte)
 		return 0, false, err
 	}
 	if exists {
+		// Not downloaded again to re-check it: the object store guards its own data, unlike a local disk.
 		return int64(len(encoded)), true, nil
 	}
 	key, err := s.objectKey(digest)
@@ -170,6 +171,74 @@ func (s *S3Store) PutChunk(ctx context.Context, digest string, plaintext []byte)
 		return 0, false, uerr.IO(fmt.Sprintf("S3 PUT %s returned HTTP %d: %s", digest, resp.StatusCode, string(body)), nil)
 	}
 	return int64(len(encoded)), false, nil
+}
+
+type s3Retention struct {
+	XMLName         xml.Name `xml:"Retention"`
+	Mode            string   `xml:"Mode"`
+	RetainUntilDate string   `xml:"RetainUntilDate"`
+}
+
+// SetRetention extends the Object Lock of a chunk to retainUntil, never shortening an existing lock.
+// The configured object_lock_mode applies. Without one the bucket is not assumed to support Object Lock,
+// and the WORM period is enforced by URE's own metadata only.
+func (s *S3Store) SetRetention(ctx context.Context, digest string, retainUntil time.Time, _ string) error {
+	if s.cfg.ObjectLockMode == "" {
+		return nil
+	}
+	key, err := s.objectKey(digest)
+	if err != nil {
+		return err
+	}
+	u, err := s.buildURL(key, url.Values{"retention": {""}})
+	if err != nil {
+		return err
+	}
+	send := func(method string, body []byte) (int, []byte, error) {
+		req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+		if err != nil {
+			return 0, nil, uerr.IO("build S3 retention request", err)
+		}
+		if body != nil {
+			sum := md5.Sum(body)
+			req.Header.Set("Content-MD5", base64.StdEncoding.EncodeToString(sum[:]))
+			req.Header.Set("Content-Type", "application/xml")
+		}
+		s.signRequest(req, body)
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			return 0, nil, uerr.IO("S3 retention "+digest, err)
+		}
+		defer resp.Body.Close()
+		out, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return resp.StatusCode, out, err
+	}
+
+	// Chunks are shared between checkpoints, so another one may already hold a longer lock.
+	status, out, err := send(http.MethodGet, nil)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusOK {
+		var cur s3Retention
+		if xml.Unmarshal(out, &cur) == nil {
+			if t, perr := time.Parse(time.RFC3339, cur.RetainUntilDate); perr == nil && !t.Before(retainUntil.Truncate(time.Second)) {
+				return nil
+			}
+		}
+	}
+	body, err := xml.Marshal(s3Retention{Mode: s.cfg.ObjectLockMode, RetainUntilDate: retainUntil.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return uerr.Internal("marshal S3 retention", err)
+	}
+	status, out, err = send(http.MethodPut, body)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return uerr.IO(fmt.Sprintf("S3 retention for %s returned HTTP %d: %s", digest, status, out), nil)
+	}
+	return nil
 }
 
 func (s *S3Store) GetChunk(ctx context.Context, digest string) ([]byte, error) {

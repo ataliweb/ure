@@ -8,10 +8,9 @@ URE enforces **honest distributed systems semantics** instead of promising illus
 
 | Resource Boundary | Mechanism | Real Guarantee |
 | --- | --- | --- |
-| **Same-FS Local Files & Dirs** | WAIJ two-phase staging + atomic rename | Crash-recoverable atomic per-file swap |
-| **Cross-Device Local Mounts** | WAIJ journaled copy + verify + replace | Crash-recoverable via `ure doctor --heal`; brief swap window |
+| **Local Files & Dirs** (any mount) | WAIJ staging + copy next to the target + atomic rename | Atomic per file; the whole recovery is crash-recoverable via `ure doctor --heal` |
 | **SQLite Database** | Consistent online snapshot + `PRAGMA integrity_check` | Point-in-time snapshot restore (writers must be quiesced) |
-| **PostgreSQL Database** | Logical dump/restore via `--dsn` | Point-in-time logical snapshot (not continuous WAL PITR) |
+| **PostgreSQL Database** | Rows and sequences via `--dsn` | Point-in-time rows, no schema (not continuous WAL PITR) |
 | **External HTTP / Webhook / SaaS API** | Ordered **Saga Compensations** | Best-effort reverse-order semantic undo (must be idempotent!) |
 | **Irreversible External Events** (e.g., sent email, settled wire transfer) | None — cannot "unsend" | Record reconciliation / manual ticket compensation |
 
@@ -31,8 +30,8 @@ sequenceDiagram
     App->>Disk: Step 2: Mutate local config & SQLite
     App->>Ext: Step 3: Health check fails / upstream timeout!
     App->>URE: tx abort <tx_id> --approve
-    URE->>Disk: Two-phase WAIJ restore to baseline checkpoint
     URE->>Ext: Execute compensations in reverse order (LIFO)
+    URE->>Disk: Two-phase WAIJ restore to baseline checkpoint
     URE-->>App: Audit record & final tx status
 ```
 

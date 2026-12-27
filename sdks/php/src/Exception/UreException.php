@@ -80,7 +80,7 @@ class UreException extends RuntimeException
                 if (isset($err['exit_code']) && is_int($err['exit_code'])) {
                     $exitCode = $err['exit_code'];
                 }
-                $details = $err['details'] ?? null;
+                $details = $err['details'] ?? $payload;
             } elseif (is_string($err)) {
                 $message = $err;
                 if (isset($payload['code'])) {
@@ -91,16 +91,14 @@ class UreException extends RuntimeException
                 }
                 $details = $payload['details'] ?? null;
             } else {
-                if (isset($payload['message']) && is_string($payload['message'])) {
-                    $message = $payload['message'];
-                }
+                $message = (string) ($payload['message'] ?? $payload['failure_desc'] ?? $message);
                 if (isset($payload['code'])) {
                     $errorCode = (string) $payload['code'];
                 }
                 if (isset($payload['exit_code']) && is_int($payload['exit_code'])) {
                     $exitCode = $payload['exit_code'];
                 }
-                $details = $payload['details'] ?? null;
+                $details = $payload['details'] ?? $payload;
             }
         }
 
@@ -119,7 +117,7 @@ class UreException extends RuntimeException
             400 => new ValidationException($message, $errorCode, null, $status, $details),
             401, 403, 428, 429 => new PolicyException($message, $errorCode, null, $status, $details),
             404 => new NotFoundException($message, $errorCode, null, $status, $details),
-            409 => new LockException($message, $errorCode, null, $status, $details),
+            409, 423 => new LockException($message, $errorCode, null, $status, $details),
             422 => new IntegrityException($message, $errorCode, null, $status, $details),
             502 => new HealthCheckException($message, $errorCode, null, $status, $details),
             default => new self($message, $errorCode, 1, $status, $details),
@@ -132,7 +130,7 @@ class UreException extends RuntimeException
         ?int $exitCode,
         ?int $httpStatus,
         mixed $details,
-        ?Throwable $previous,
+        ?Throwable $previous = null,
     ): self {
         $upper = strtoupper($errorCode ?? '');
         if ($upper !== '') {

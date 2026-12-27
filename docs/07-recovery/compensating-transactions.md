@@ -7,14 +7,14 @@ When a multi-step workflow triggers external side effects (webhook registration,
 | Kind | Behavior on `tx abort` | Required Fields |
 | --- | --- | --- |
 | `http` | Sends HTTP request (default `POST`) with optional JSON payload to `--target` URL | `--name`, `--kind http`, `--target <url>`, optional `--method`, `--payload` |
-| `file_delete` | Removes specified artifact/marker file safely (confined path) | `--name`, `--kind file_delete`, `--target <path>` |
-| `sql` | Executes registered compensating SQL statement against configured target | `--name`, `--kind sql`, `--target <target>`, `--payload` |
+| `file_delete` | Removes the given file (a missing file counts as done). Any path outside `<storage>` is accepted, also outside your resources, so review what registers it | `--name`, `--kind file_delete`, `--target <path>` |
+| `sql` | Executes the SQL statement in `--payload` | `--name`, `--kind sql`, `--target sqlite:<path>` or `postgres://...`, `--payload "<SQL>"`; `ATTACH` is disabled for SQLite, and `<storage>` is off limits |
 
 ## Registering & Executing Compensations via CLI
 
 ```bash
 # 1. Begin transaction (captures immutable baseline checkpoint)
-ure tx begin --label "tenant-provision" --idempotency-key "prov-tenant-99"
+ure tx begin --label "tenant-provision" --idempotency-key "prov-tenant-99-$(date +%s)"
 
 # 2. Register ordered compensations as each forward step succeeds
 ure tx compensate <tx_id> \
@@ -55,8 +55,9 @@ Network timeouts mean a compensation step might run **more than once** during re
 ## Security Notice
 
 1. **Never store raw credentials in `--payload`**: Use trusted internal loopback/service URLs where authentication is injected at the adapter/network layer, or scoped short-lived tokens.
-2. **Audit Visibility**: Every `tx begin`, `tx compensate`, `tx commit`, and `tx abort` event is recorded in the hash-chained audit ledger (`ure audit list`).
-3. **Failure Honesty**: If an external compensation target is unreachable or returns `5xx`, URE records the failure explicitly rather than marking the Saga silently successful.
+2. **Audit Visibility**: Every `tx begin`, `tx compensate`, `tx commit`, and `tx abort` event is recorded in the hash-chained audit ledger (`ure audit list`), including the target of each compensation with secrets masked.
+3. **Failure Honesty**: If an external compensation target is unreachable or returns `5xx`, URE records the failure explicitly rather than marking the Saga silently successful. The transaction stays open; run `ure tx abort` again once the target works. Steps that already succeeded are not repeated.
+4. **Early Validation**: Invalid targets are rejected by `tx compensate`, not discovered during the abort. Policy (approval, rate limit) is checked before the first compensation runs.
 
 ## See Also
 

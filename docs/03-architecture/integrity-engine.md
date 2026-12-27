@@ -9,7 +9,7 @@ URE strictly separates four cryptographic responsibilities so that a failure or 
 | **Content Integrity** | Detect bit-rot, truncation, tampering | `sha256` (default) or `blake2b-256` | Chunk digests & Merkle root inside `manifests/<id>.json` |
 | **Authenticity** | Prove manifest origin & seal | Detached **Ed25519** signatures | `manifests/<id>.sig` + `keys/ed25519.pub` |
 | **Confidentiality** | Protect CAS payloads at rest | **Envelope AEAD** (`aes-256-gcm` or `xchacha20-poly1305`) | Header + wrapped 256-bit DEK + ciphertext inside `objects/...` |
-| **Audit Non-Tampering** | Detect log editing, deletion, reordering | Append-only SHA-256 hash chain | `audit_log` rows in `metadata.db` |
+| **Audit Non-Tampering** | Detect log editing, deletion, reordering | Append-only SHA-256 hash chain | `audit` rows in `metadata.db` |
 
 ## Cryptographic Hash Agility
 
@@ -49,7 +49,7 @@ When initialized with `--cipher aes-256-gcm` or `--cipher xchacha20-poly1305`:
 
 ```mermaid
 flowchart TB
-    EXT["External KEK Source (URE_PASSPHRASE + Argon2id OR URE_MASTER_KEY_FILE)"]
+    EXT["External KEK Source (URE_PASSPHRASE + Argon2id OR URE_MASTER_KEY / URE_MASTER_KEY_FILE)"]
     DEK["Fresh Random 256-bit Per-Object DEK"]
     WRAP["AEAD Wrap(KEK, nonce_w, DEK, AAD=object_id||type)"]
     BODY["AEAD Seal(DEK, nonce_b, compressed_chunk, AAD=object_id||type)"]
@@ -65,6 +65,7 @@ flowchart TB
 Design properties:
 - **Per-object random 256-bit DEKs** bound cryptographic wear limits even across millions of chunks.
 - **Unique CSPRNG nonces** generated per encryption operation (never counter-reused across crashes).
+- **Key check**: `config.json` holds a small sealed value (`key_check`). A wrong passphrase or key is refused when the workspace is opened, before anything is written with it.
 - **Associated Data (AAD)** binds the ciphertext to its object digest/identifier and object type, preventing **cut-and-paste object swapping attacks** (replacing chunk A's ciphertext file with chunk B's valid ciphertext).
 - **Zero-downtime rotation ready**: Re-wrapping DEKs changes only the object envelope header, not the underlying ciphertext (planned CLI helper in `ROADMAP.md`).
 - **XChaCha20-Poly1305** uses 192-bit extended nonces—ideal for random nonce generation at scale and software performance on CPUs without AES-NI.
@@ -72,16 +73,18 @@ Design properties:
 
 ## Hash-Chained Tamper-Evident Audit Ledger
 
-Each row committed to `audit_log` commits the previous row's hash:
+Each row committed to `audit` commits the previous row's hash:
 
 ```text
-entry_hash = SHA256(seq || timestamp_rfc3339 || action || prev_hash || canonical_payload_json)
+entry_hash = SHA256("seq|timestamp|event_type|actor|details_json|prev_hash")   # fields joined with "|"
 ```
 
 - Sequence `1` chains from a fixed genesis hash (64 ASCII zero hex characters).
-- Deleting a row breaks `seq` continuity and `prev_hash` linkage.
+- `details_json` includes the correlation ID.
+- Deleting a row in the middle breaks `seq` continuity and `prev_hash` linkage.
 - Modifying any field invalidates `entry_hash` and cascades across every subsequent row.
 - `ure audit verify` recomputes the entire chain and fails non-zero upon any anomaly.
-- `ure audit export --out audit.jsonl` exports newline-delimited JSON records for external SIEM archival (storing the head hash off-host prevents an attacker with full disk write access from rewriting the entire chain undetected).
+- **Cutting off the newest rows leaves a valid, shorter chain.** To detect that, keep the head hash elsewhere and run `ure audit verify --expect-head <hash>`: it fails if the ledger no longer contains that entry.
+- `ure audit export --out audit.jsonl` exports newline-delimited JSON records for external SIEM archival (a head hash stored off-host exposes a rewritten chain).
 
 See also: [Cryptographic Design](../08-security/cryptographic-design.md), [Encryption](../08-security/encryption.md), and [ADR-011](../13-design/architecture-decisions/ADR-011-envelope-aead-encryption-and-key-separation.md).

@@ -31,9 +31,14 @@ ure init \
 | Variable | Description | Operational Guidance |
 | --- | --- | --- |
 | `URE_PASSPHRASE` | High-entropy passphrase fed into memory-hard **Argon2id** KDF to derive the 256-bit KEK | Inject from CI secret store or interactive prompt; never hardcode in scripts/Git |
-| `URE_MASTER_KEY_FILE` | Path to an external raw/encoded 256-bit key file (`0600` permissions) | Store on a separate restricted path or tmpfs mount outside `<storage>` |
+| `URE_MASTER_KEY` | The 256-bit KEK itself as 64 hex characters; wins over the file | Inject from a secret manager |
+| `URE_MASTER_KEY_FILE` | File holding the KEK as 64 hex characters (`openssl rand -hex 32 > key`, `0600` permissions) | Store on a separate restricted path or tmpfs mount outside `<storage>` |
 
 > **Critical Zero-Recovery Warning**: There is **no backdoor, key-escrow, or master reset** for encrypted workspaces. If you lose the passphrase or master key file, all encrypted chunks are permanently unrecoverable. Store offline disaster-recovery copies of the KEK securely (e.g., sealed physical safe / hardware vault / enterprise KMS).
+
+> Setting one of these variables makes `ure init` choose `aes-256-gcm` unless you pass `--cipher`. With `--cipher none`, a key in the environment has no effect and `ure` warns about it.
+
+> `config.json` holds the Argon2id salt (`kdf_salt_hex`). Each encrypted object also carries the salt it was sealed with, but back up `config.json` anyway: the workspace does not open without it. Its `key_check` field makes URE refuse a wrong key at once.
 
 ## What IS and IS NOT Encrypted
 

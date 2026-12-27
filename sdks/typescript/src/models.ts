@@ -39,6 +39,8 @@ export interface DiffReport {
   modified: string[];
   deleted: string[];
   entropyDelta: number;
+  maxFileEntropyDelta: number;
+  immutableViolations: string[];
   raw: Record<string, unknown>;
 }
 
@@ -54,9 +56,14 @@ export interface VerificationReport {
 export interface RecoveryPlan {
   checkpointId: string;
   requiresApproval: boolean;
+  /** What a recovery would do per file: `{ action: "restore" | "delete", path }`. */
   actions: Array<Record<string, unknown>>;
+  /** Changed files that the policy marks as immutable. */
   conflicts: string[];
   entropyDelta: number;
+  policyAllowed: boolean;
+  policyReason: string;
+  diff: DiffReport;
   raw: Record<string, unknown>;
 }
 
@@ -125,17 +132,22 @@ export interface CheckpointOptions {
   parentId?: string;
   signKey?: string;
   wormHours?: number;
+  /** Only capture these registered resources; default is all of them. */
+  resourceIds?: string[];
 }
 
 export interface RecoverOptions {
   approve?: boolean;
   skipSafety?: boolean;
   healthChecks?: HealthCheck[];
+  /** Public key the checkpoint must be signed with; defaults to the workspace key. */
+  pubKey?: string;
 }
 
 export interface RehearsalOptions {
   keepSandbox?: boolean;
   healthChecks?: HealthCheck[];
+  pubKey?: string;
 }
 
 export interface CompensationOptions {
@@ -198,7 +210,9 @@ export function normalizeResource(input: unknown): Resource {
 }
 
 export function normalizeCheckpoint(input: unknown): Checkpoint {
-  const d = asRecord(input);
+  const outer = asRecord(input);
+  // Inspecting a checkpoint answers with { record, manifest }.
+  const d = outer["record"] ? asRecord(outer["record"]) : outer;
   const rawTags = d["tags"];
   const tags: Record<string, string> = {};
   if (rawTags && typeof rawTags === "object" && !Array.isArray(rawTags)) {
@@ -221,7 +235,7 @@ export function normalizeCheckpoint(input: unknown): Checkpoint {
         : undefined,
     fileCount: Number(d["file_count"] ?? d["entries_count"] ?? 0),
     totalBytes: Number(d["total_bytes"] ?? d["logical_bytes"] ?? d["size_bytes"] ?? 0),
-    raw: d,
+    raw: outer,
   };
 }
 
@@ -234,6 +248,8 @@ export function normalizeDiff(input: unknown): DiffReport {
     modified: asDiffPathArray(d["modified"]),
     deleted: asDiffPathArray(d["deleted"]),
     entropyDelta: Number(d["entropy_delta"] ?? d["max_entropy_delta"] ?? 0),
+    maxFileEntropyDelta: Number(d["max_file_entropy_delta"] ?? 0),
+    immutableViolations: asStringArray(d["immutable_violations"]),
     raw: d,
   };
 }
@@ -255,16 +271,24 @@ export function normalizeVerification(input: unknown): VerificationReport {
 
 export function normalizeRecoveryPlan(input: unknown): RecoveryPlan {
   const d = asRecord(input);
+  const diff = normalizeDiff(d["diff"] ?? {});
   const rawActions = d["actions"] ?? d["changes"];
+  // The diff runs from the checkpoint to the live files, so files added since then get deleted.
   const actions = Array.isArray(rawActions)
     ? rawActions.map((a) => asRecord(a))
-    : [];
+    : [
+        ...diff.added.map((p) => ({ action: "delete", path: p })),
+        ...[...diff.modified, ...diff.deleted].map((p) => ({ action: "restore", path: p })),
+      ];
   return {
     checkpointId: String(d["checkpoint_id"] ?? d["id"] ?? ""),
     requiresApproval: Boolean(d["requires_approval"] ?? d["approval_required"]),
     actions,
-    conflicts: asStringArray(d["conflicts"]),
-    entropyDelta: Number(d["entropy_delta"] ?? 0),
+    conflicts: asStringArray(d["conflicts"] ?? diff.immutableViolations),
+    entropyDelta: Number(d["entropy_delta"] ?? diff.entropyDelta),
+    policyAllowed: d["policy_allowed"] !== false,
+    policyReason: String(d["policy_reason"] ?? ""),
+    diff,
     raw: d,
   };
 }
@@ -305,17 +329,20 @@ export function normalizeRehearsal(input: unknown): RehearsalReport {
 export function normalizeAuditVerification(input: unknown): AuditVerification {
   const d = asRecord(input);
   const valid = d["valid"] !== undefined ? Boolean(d["valid"]) : Boolean(d["ok"]);
+  const brokenAt = d["broken_at"] ?? d["broken_seq"];
   return {
     valid,
     entryCount: Number(d["entry_count"] ?? d["entries"] ?? d["count"] ?? 0),
-    brokenAt: typeof d["broken_at"] === "number" ? d["broken_at"] : undefined,
-    errors: asStringArray(d["errors"]),
+    brokenAt: typeof brokenAt === "number" ? brokenAt : undefined,
+    errors: asStringArray(d["errors"] ?? (d["failure_desc"] ? [d["failure_desc"]] : [])),
     raw: d,
   };
 }
 
 export function normalizeTransaction(input: unknown): TransactionRecord {
-  const d = asRecord(input);
+  const outer = asRecord(input);
+  // An abort answers with { transaction, compensations, recovery }.
+  const d = outer["transaction"] ? asRecord(outer["transaction"]) : outer;
   return {
     id: String(d["id"] ?? d["tx_id"] ?? ""),
     label: String(d["label"] ?? ""),
@@ -325,6 +352,6 @@ export function normalizeTransaction(input: unknown): TransactionRecord {
       typeof d["idempotency_key"] === "string" && d["idempotency_key"]
         ? d["idempotency_key"]
         : undefined,
-    raw: d,
+    raw: outer,
   };
 }

@@ -10,7 +10,7 @@ Every URE workspace resides under `<storage>` (default `./.ure`, override via `-
 .ure/
 ├── config.json                              # Workspace settings (hash, cipher, compression, policy)
 ├── api.token                                # 0600 auto-generated 256-bit hex Bearer token (ure serve)
-├── workspace.lock                           # Atomic exclusive lockfile (PID + timestamp)
+├── workspace.lock                           # OS-locked while a writer runs; names the holder
 ├── metadata.db                              # SQLite WAL metadata & audit database
 ├── metadata.db-wal                          # SQLite Write-Ahead Log (when active)
 ├── metadata.db-shm                          # SQLite shared memory index (when active)
@@ -42,17 +42,17 @@ Prefixing the top directory with `<algo>` (`sha256/` or `blake2b-256/`) guarante
 URE uses `modernc.org/sqlite` (pure-Go, zero-CGO) configured with:
 - `PRAGMA journal_mode = WAL;` (concurrent readers alongside single writer)
 - `PRAGMA foreign_keys = ON;`
-- `PRAGMA synchronous = NORMAL` or `FULL` (durability-critical commits)
+- `PRAGMA synchronous = NORMAL`
 - `busy_timeout` to gracefully absorb brief concurrent read/write contention
 
-Logical tables in `metadata.db`:
+Tables in `metadata.db` (prefixed `ure_` in PostgreSQL):
 - `resources`: Registered explicit resource definitions (`id`, `kind`, `path`, `excludes`, `dsn`, timestamps).
-- `checkpoints`: Sealed snapshot index (`id`, `parent_id`, `label`, `tags_json`, `merkle_root`, `hash_algo`, `cipher`, `compression`, `signed`, `worm_until`, `logical_bytes`, `stored_bytes`, `chunk_count`, `created_at`).
-- `history`: Recovery, rehearsal, GC, and mutation history entries linked to operation IDs.
+- `checkpoints`: Sealed snapshot index (`id`, `parent_id`, `label`, `tags_json`, `merkle_root`, `hash_algo`, `cipher`, `compression`, `signed`, `worm_retain_until`, `logical_bytes`, `stored_bytes`, `chunk_count`, `created_at`).
+- `operations`: Recovery history, shown by `ure history`.
 - `transactions`: Saga transaction state (`id`, `label`, `idempotency_key`, `baseline_checkpoint_id`, `status`, timestamps).
 - `compensations`: Ordered Saga compensation definitions (`tx_id`, `seq`, `name`, `kind`, `target`, `method`, `payload`, `status`).
 - `policy`: Active policy-as-code settings (`require_approval`, `max_recoveries_per_hour`, `retain_count`, `retain_max_age_hours`, `require_signed`, `max_entropy_delta`, `immutable_globs`).
-- `audit_log`: Append-only hash-chained ledger (`seq`, `timestamp`, `action`, `prev_hash`, `entry_hash`, `payload_json`).
+- `audit`: Append-only hash-chained ledger (`seq`, `timestamp`, `event_type`, `actor`, `details_json`, `prev_hash`, `entry_hash`).
 
 ## Durability & fsync Semantics
 
