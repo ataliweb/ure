@@ -32,7 +32,7 @@ RUN mkdir -p /out/data/.ure && chmod 0700 /out/data/.ure
 # ---------------------------------------------------------------------------
 # Stage 2: Minimal Hardened Non-Root Runtime
 # ---------------------------------------------------------------------------
-FROM alpine:3.21 AS runtime
+FROM alpine:3.25 AS runtime
 
 LABEL org.opencontainers.image.title="Universal Recovery Engine (URE)" \
       org.opencontainers.image.description="Deterministic state capture, Merkle-CDC deduplication, crash-safe WAIJ atomic recovery, distributed sagas, and AI agent MCP guardrails." \
